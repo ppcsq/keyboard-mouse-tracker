@@ -1,0 +1,11 @@
+{
+  "sampling_hz": 25,
+  "segment_gap_ms": 300,
+  "max_jump_px": 2500,
+  "min_segment_px": 3,
+  "mouse_dpi": 1000,
+  "dpi_is_estimate": true,
+  "high_precision": false,
+  "screen_width_mm": 0,
+  "screen_height_mm": 0
+}

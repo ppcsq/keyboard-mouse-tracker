@@ -1,0 +1,311 @@
+# -*- coding: utf-8 -*-
+"""C 模块离线测试：纯计算 + 存储（对应 docs/12-keyboard.md §7 修订表）。
+
+运行:
+    python src/modules/keyboard/tests/test_metrics.py
+
+不装钩子、不轮询真实键盘、不 sleep。
+"""
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+_MODULE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _MODULE_DIR not in sys.path:
+    sys.path.insert(0, _MODULE_DIR)
+
+import metrics  # noqa: E402
+import store    # noqa: E402
+
+
+class KeyNameTests(unittest.TestCase):
+    def test_vk_to_name(self):
+        self.assertEqual(metrics.key_name(0x41), "A")
+        self.assertEqual(metrics.key_name(0x31), "1")
+        self.assertEqual(metrics.key_name(0x70), "F1")
+        self.assertEqual(metrics.key_name(0x60), "Num0")
+        self.assertEqual(metrics.key_name(0x20), "Space")
+        self.assertIsNone(metrics.key_name(0xFE), "未收录的 VK 必须返回 None")
+
+    def test_watched_vks_is_114(self):
+        vks = metrics.watched_vks()
+        self.assertEqual(len(vks), 114, "白名单应为 114 个 VK（§2.1、§3.4）")
+        self.assertEqual(len(vks), len(set(vks)))
+        self.assertNotIn(0xFE, vks)
+        self.assertIn(0x5D, vks, "Menu 是真实按键，不得为凑数裁掉")
+
+    def test_key_names_are_unique(self):
+        """113/114 个 VK 必须产生同样多的键名，否则两键次数会被合并。"""
+        vks = metrics.watched_vks()
+        names = [metrics.key_name(vk) for vk in vks]
+        self.assertNotIn(None, names, "白名单里的 VK 都必须有键名")
+        self.assertEqual(len(set(names)), len(vks),
+                         "存在重名键：%s" % [n for n in set(names) if names.count(n) > 1])
+
+
+class CategoryTests(unittest.TestCase):
+    def test_category_of_names(self):
+        cases = {"A": "alpha", "1": "digit", "F1": "function", "Shift": "modifier",
+                 "Left": "navigation", "Space": "punct", "Num0": "numpad",
+                 "Caps": "system", "OEM_8": "punct", "Menu": "navigation",
+                 "Weird": "other"}
+        for key, expected in cases.items():
+            self.assertEqual(metrics.category_of(key), expected, key)
+
+    def test_menu_is_navigation(self):
+        self.assertEqual(metrics.key_name(0x5D), "Menu")
+        self.assertEqual(metrics.category_of(metrics.key_name(0x5D)), "navigation")
+
+    def test_oem_8_does_not_fall_into_other(self):
+        self.assertEqual(metrics.key_name(0xDF), "OEM_8")
+        self.assertEqual(metrics.category_of("OEM_8"), "punct")
+        self.assertNotEqual(metrics.key_name(0xC0), metrics.key_name(0xDF),
+                            "0xC0 与 0xDF 不得同名")
+
+    def test_category_of_all_watched_names(self):
+        """白名单里每个键名都必须能归入 9 类之一，不允许掉进 other。"""
+        for vk in metrics.watched_vks():
+            name = metrics.key_name(vk)
+            self.assertIsNotNone(name, "0x%02X 有白名单但无键名" % vk)
+            self.assertIn(metrics.category_of(name), metrics.CATEGORIES)
+
+
+class CounterTests(unittest.TestCase):
+    def test_single_key_count(self):
+        c = metrics.new_counters()
+        for i in range(100):
+            metrics.apply_press(c, 0x41, ts=float(i))
+        self.assertEqual(c["key_counts"]["A"], 100)
+
+    def test_derived_consistency(self):
+        c = metrics.new_counters()
+        for i in range(100):
+            metrics.apply_press(c, 0x41, ts=float(i))
+        totals = metrics.derived_totals(c["key_counts"])
+        self.assertEqual(totals["press_total"], 100)
+        self.assertEqual(totals["alpha"], 100)
+        self.assertEqual(sum(totals[name] for name in metrics.CATEGORIES), 100)
+
+    def test_counters_have_no_redundant_fields(self):
+        c = metrics.new_counters()
+        self.assertEqual(set(c), {"key_counts", "active_seconds", "peak_kpm", "last_ts"})
+        metrics.apply_press(c, 0x41, ts=0.0)
+        self.assertEqual(set(c), {"key_counts", "active_seconds", "peak_kpm", "last_ts"},
+                         "不得出现 press_total 或类别计数器")
+
+    def test_active_seconds_normal(self):
+        c = metrics.new_counters()
+        for i in range(10):                        # 10 次按键，间隔 10 s -> 9 段
+            metrics.apply_press(c, 0x41, ts=float(i * 10))
+        self.assertAlmostEqual(c["active_seconds"], 90.0, places=3)
+
+    def test_active_seconds_capped(self):
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        metrics.apply_press(c, 0x41, ts=300.0)     # 只计 60 s
+        self.assertAlmostEqual(c["active_seconds"], 60.0, places=3)
+
+    def test_peak_kpm(self):
+        c = metrics.new_counters()
+        q = metrics.new_kpm_queue()
+        for i in range(5):
+            metrics.apply_press(c, 0x41, ts=float(i) * 0.2, kpm_queue=q)
+        self.assertGreaterEqual(c["peak_kpm"], 5)
+
+    def test_kpm_window_slides(self):
+        c = metrics.new_counters()
+        q = metrics.new_kpm_queue()
+        for i in range(5):
+            metrics.apply_press(c, 0x41, ts=float(i), kpm_queue=q)
+        peak_before = c["peak_kpm"]
+        metrics.apply_press(c, 0x41, ts=200.0, kpm_queue=q)
+        self.assertEqual(len(q), 1, "过期事件应弹出")
+        self.assertEqual(c["peak_kpm"], peak_before)
+
+    def test_merge_key_counts_adds_per_key(self):
+        base = {"A": 3, "Space": 2}
+        metrics.merge_key_counts(base, {"A": 4, "B": 1})
+        self.assertEqual(base, {"A": 7, "Space": 2, "B": 1}, "必须逐键相加而不是覆盖")
+
+    def test_merge_ignores_zero_and_negative(self):
+        base = {"A": 1}
+        metrics.merge_key_counts(base, {"A": 0, "B": -5})
+        self.assertEqual(base, {"A": 1})
+
+    def test_reset_keeps_identity(self):
+        c = metrics.new_counters()
+        alias = c
+        metrics.apply_press(c, 0x41, ts=0.0)
+        metrics.reset_counters(c)
+        self.assertIs(c, alias)
+        self.assertEqual(alias["key_counts"], {})
+
+    def test_payload_roundtrip(self):
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x31, ts=0.0)
+        metrics.apply_press(c, 0x31, ts=5.0)
+        payload = metrics.counters_to_payload(c)
+        self.assertEqual(set(payload), {"key_counts", "active_seconds", "peak_kpm"})
+
+        restored = metrics.counters_from_payload(payload)
+        self.assertEqual(restored["key_counts"], {"1": 2})
+        self.assertAlmostEqual(restored["active_seconds"], 5.0, places=3)
+
+
+class RisingEdgeTests(unittest.TestCase):
+    def test_twenty_frames_one_press(self):
+        prev = {0x41: False}
+        emitted = []
+        for _ in range(20):
+            curr = {0x41: True}
+            emitted.extend(metrics.rising_edges(prev, curr))
+            prev = curr
+        self.assertEqual(emitted, [0x41])
+
+    def test_release_then_press_counts_again(self):
+        self.assertEqual(metrics.rising_edges({0x41: True}, {0x41: False}), [])
+        self.assertEqual(metrics.rising_edges({0x41: False}, {0x41: True}), [0x41])
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="kbtest_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    # -- 明细长表 ---------------------------------------------------------
+    def test_keys_header_is_long_format(self):
+        path = store.keys_path(self.dir)
+        store.upsert_keys(path, "2026-12-10", {"A": 3})
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "必须 utf-8-sig")
+        self.assertEqual(raw.decode("utf-8-sig").splitlines()[0], "schema_version,date,key,count")
+
+    def test_keys_one_row_per_key(self):
+        path = store.keys_path(self.dir)
+        store.upsert_keys(path, "2026-12-10", {"A": 3, "Space": 7, "F1": 1})
+        rows = store.read_keys(path)
+        self.assertEqual(len(rows), 3, "当日按过 3 个不同键 = 3 行")
+        self.assertEqual(len({(r["date"], r["key"]) for r in rows}), 3, "不得有重复键行")
+
+    def test_keys_upsert_replaces_day_block(self):
+        path = store.keys_path(self.dir)
+        store.upsert_keys(path, "2026-12-10", {"A": 3, "B": 1})
+        store.upsert_keys(path, "2026-12-10", {"A": 9})       # 整段替换
+        keys = store.keys_of_date(path, "2026-12-10")
+        self.assertEqual(keys, {"A": 9})
+
+    def test_keys_sorted_by_date_then_key(self):
+        path = store.keys_path(self.dir)
+        store.upsert_keys(path, "2026-12-11", {"B": 1, "A": 2})
+        store.upsert_keys(path, "2026-12-10", {"Z": 1})
+        rows = store.read_keys(path)
+        self.assertEqual([(r["date"], r["key"]) for r in rows],
+                         [("2026-12-10", "Z"), ("2026-12-11", "A"), ("2026-12-11", "B")])
+
+    def test_keys_skips_zero_counts(self):
+        path = store.keys_path(self.dir)
+        store.upsert_keys(path, "2026-12-10", {"A": 0, "B": 2})
+        self.assertEqual(store.keys_of_date(path, "2026-12-10"), {"B": 2})
+
+    # -- 节奏指标 ---------------------------------------------------------
+    def test_daily_has_no_count_columns(self):
+        path = store.daily_path(self.dir)
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        store.upsert_daily(path, store.build_daily_row(c, "2026-12-10", None, None))
+        with open(path, encoding="utf-8-sig") as fh:
+            header = fh.readline().strip()
+        self.assertEqual(header, "schema_version,date,active_min,peak_kpm,first_key,last_key")
+        for banned in ("press_total", "alpha", "punct", "keys", "count"):
+            self.assertNotIn(banned, header)
+
+    def test_daily_one_row_per_day(self):
+        path = store.daily_path(self.dir)
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        store.upsert_daily(path, store.build_daily_row(c, "2026-12-10", None, None))
+        metrics.apply_press(c, 0x41, ts=60.0)
+        store.upsert_daily(path, store.build_daily_row(c, "2026-12-10", None, None))
+        rows = store.read_daily(path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(float(rows[0]["active_min"]), 1.0)
+
+    # -- 状态 -------------------------------------------------------------
+    def test_state_only_key_counts(self):
+        path = store.state_path(self.dir)
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        store.save_state(path, metrics.counters_to_payload(c),
+                         metrics.counters_to_payload(c), "2026-12-10", None, None)
+        payload = store.load_state(path)
+        self.assertEqual(set(payload["today"]), {"key_counts", "active_seconds", "peak_kpm"})
+        self.assertEqual(payload["today"]["key_counts"], {"A": 1})
+
+    def test_inherit_rule(self):
+        today = "2026-12-10"
+        boot = store.boot_timestamp()
+        self.assertEqual(store.inherit_rule({"boot_ts": boot, "date": today}, today), (True, True))
+        self.assertEqual(store.inherit_rule({"boot_ts": boot, "date": "2026-12-09"}, today), (False, True))
+        self.assertEqual(store.inherit_rule({"boot_ts": boot - 3600, "date": today}, today), (True, False))
+        self.assertEqual(store.inherit_rule(None, today), (False, False))
+
+    def test_broken_files_tolerated(self):
+        keys = store.keys_path(self.dir)
+        with open(keys, "w", encoding="utf-8") as fh:
+            fh.write("junk\n1,2")
+        self.assertIsInstance(store.read_keys(keys), list)
+        state = store.state_path(self.dir)
+        with open(state, "w", encoding="utf-8") as fh:
+            fh.write("{broken")
+        self.assertIsNone(store.load_state(state))
+
+
+class PrivacyTests(unittest.TestCase):
+    """VK 数值不落盘：两个文件的 key 列只允许出现键名。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="kbtest_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_no_vk_numbers_in_files(self):
+        c = metrics.new_counters()
+        for i in range(1000):
+            metrics.apply_press(c, 0x41 + (i % 26), ts=float(i) * 0.1)
+            metrics.apply_press(c, 0x30 + (i % 10), ts=float(i) * 0.1 + 0.01)
+
+        store.upsert_keys(store.keys_path(self.dir), "2026-12-10", c["key_counts"])
+        store.upsert_daily(store.daily_path(self.dir),
+                           store.build_daily_row(c, "2026-12-10", None, None))
+
+        rows = store.read_keys(store.keys_path(self.dir))
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertFalse(re.fullmatch(r"\d{2,3}", row["key"]),
+                             "键名列出现 VK 数值: %s" % row["key"])
+            self.assertIn(metrics.category_of(row["key"]), metrics.CATEGORIES,
+                          "键名必须是可归类的名字: %s" % row["key"])
+
+        # 表头只允许出现约定字段，不允许出现 vk 之类列
+        headers = []
+        for path in (store.keys_path(self.dir), store.daily_path(self.dir)):
+            with open(path, encoding="utf-8-sig") as fh:
+                headers.extend(fh.readline().strip().split(","))
+        self.assertNotIn("vk", headers)
+        self.assertNotIn("vk_code", headers)
+
+    def test_json_payload_has_no_vk(self):
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        text = json.dumps(metrics.counters_to_payload(c))
+        self.assertNotIn("vk", text.lower())
+        self.assertNotIn("65", text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
