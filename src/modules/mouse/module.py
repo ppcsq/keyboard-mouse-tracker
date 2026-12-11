@@ -14,12 +14,12 @@
     移动分支抛异常时点击照常计数——这是合并唯一的真实技术风险。
 
 未采集不等于 0（§5）:
-    hand_counts（无 Raw Input）、click_wheel（poll 取不到）恒为 None / 空串；
     分项开关关闭的一侧整组写空，snapshot 对应段返回 None。
 
 落盘分级（§8）:
     mouse_state.json  30 s + 跨天 + stop；mouse_daily.csv  10 min + 跨天 + stop；
-    空日（screen_px==0 且无点击）两个文件都不写。
+    mouse_buckets.csv 与 daily 同频（默认关闭，开启时只写非零桶）；
+    空日（move_px==0 且无点击）三个文件都不写。
 """
 
 import os
@@ -99,14 +99,14 @@ class MouseModule:
             "move_enabled": True,          # 分项开关：可只关移动
             "click_enabled": True,         # 分项开关：可只关点击（隐私）
             "poll_hz": 50,                 # 标称；实际约 32 Hz（架构 §4）
-            "gap_ms": 300,
-            "max_jump_px": 2500,
-            "min_segment_px": 3,
+            "max_jump_px": 2500,           # 单帧位移上限：超过视为瞬移，不计距离
             "mouse_dpi": 1000,
             "dpi_is_estimate": True,
             "pointer_scale": 1.0,
             "high_precision": False,       # 需要 platform_win/rawinput.py
             "double_click_window_ms": 0,   # 0 = 跟随系统 GetDoubleClickTime
+            "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹，见 CR-004 §8）
+            "bucket_minutes": 15,
             "flush_state_s": DEFAULT_STATE_FLUSH_S,
             "flush_table_s": DEFAULT_TABLE_FLUSH_S,
         }
@@ -139,15 +139,15 @@ class MouseModule:
                            else metrics.FALLBACK_MM_PER_PX)
         self._dpi = float(self.cfg.get("mouse_dpi") or metrics.FALLBACK_DPI)
         self._pointer_scale = float(self.cfg.get("pointer_scale") or 1.0)
-        self._hand_mode = metrics.HAND_MODE_ESTIMATE
 
         enabled = bool(self.cfg.get("enabled", True))
         self._move_on = enabled and bool(self.cfg.get("move_enabled", True))
         self._click_on = enabled and bool(self.cfg.get("click_enabled", True))
 
-        self._gap_s = max(0.0, float(self.cfg.get("gap_ms", 300)) / 1000.0)
         self._max_jump = float(self.cfg.get("max_jump_px", 2500))
-        self._min_seg = float(self.cfg.get("min_segment_px", 3))
+        self._bucket_on = bool(self.cfg.get("bucket_enabled", False))
+        self._bucket_minutes = max(1, int(self.cfg.get("bucket_minutes",
+                                                      metrics.BUCKET_MINUTES)))
         self._state_interval = max(1.0, float(
             state_flush_s if state_flush_s is not None else self.cfg.get("flush_state_s", 30)))
         self._table_interval = max(1.0, float(
@@ -159,6 +159,10 @@ class MouseModule:
         self._lock = threading.RLock()
         self._today = {"move": metrics.new_move(), "click": metrics.new_click()}
         self._session = {"move": metrics.new_move(), "click": metrics.new_click()}
+        # 15 分钟分桶：{桶号: {"click_total": int, "move_px": float}}，跨天清空。
+        # 桶不落 state.json：开关关闭时它根本不存在，开启时按日整块覆盖。
+        self._buckets = {}
+        self._buckets_dirty = False
         # 按键状态双缓冲（不落盘）：热路径每帧原地覆写 cur，与 prev 交换后比上升沿
         self._states_cur = [0] * len(metrics.MOUSE_VKS)
         self._states_prev = [0] * len(metrics.MOUSE_VKS)
@@ -230,6 +234,7 @@ class MouseModule:
             # 首启即落盘；空日不产生任何文件（§8）
             self._flush_state(force=True)
             self._flush_table(force=True)
+            self._flush_buckets(force=True)
         except Exception as exc:           # 采集失败不拖垮整个进程
             self._fail(exc)
 
@@ -243,11 +248,10 @@ class MouseModule:
             self._poller = None
         self._unsubscribe()
         try:
-            with self._lock:
-                self._finalize_locked()          # 在途段必须结算，否则丢最后一段
             if self.cfg.get("enabled", True):
                 self._flush_state(force=True)
                 self._flush_table(force=True)
+                self._flush_buckets(force=True)
         except Exception as exc:
             self._fail(exc)
         self._started = False
@@ -265,10 +269,11 @@ class MouseModule:
                 self._fail(exc)
             wall = self._now()
         mono = self._mono()
+        bucket = metrics.bucket_of(wall, self._bucket_minutes) if self._bucket_on else -1
 
         if self._move_on:
             try:
-                self._scan_move(wall, mono)
+                self._scan_move(wall, bucket)
             except Exception as exc:       # 移动失败：只影响移动
                 self._move_fails += 1
                 self._move_state = "error"
@@ -283,7 +288,7 @@ class MouseModule:
 
         if self._click_on:
             try:
-                self._scan_click(wall, mono)
+                self._scan_click(mono, bucket)
             except Exception as exc:       # 点击失败：不影响移动
                 self._click_fails += 1
                 self._click_state = "error"
@@ -296,26 +301,26 @@ class MouseModule:
         if mono >= self._next_state or mono >= self._next_table:
             self._after_frame(mono)
 
-    def _scan_move(self, wall, mono):
+    def _scan_move(self, wall, bucket):
         """移动分支：1 次 GetCursorPos + 纯计算。异常由 scan_once 捕获。"""
         pos = self._read_cursor()
         if pos is None:
-            # §3.2：失败本帧跳过，且不能让恢复时算出一大段假位移
+            # 失败本帧跳过，且不能让恢复时算出一大段假位移
             metrics.drop_position(self._today["move"])
             metrics.drop_position(self._session["move"])
             return
-        gap = self._gap_s
         jump = self._max_jump
-        min_seg = self._min_seg
         today = self._today["move"]
         session = self._session["move"]
         with self._lock:
-            moved = metrics.apply_move(today, pos, mono, wall, gap, jump, min_seg)
-            metrics.apply_move(session, pos, mono, wall, gap, jump, min_seg)
-        if moved:
+            dist = metrics.apply_move(today, pos, wall, jump)
+            metrics.apply_move(session, pos, wall, jump)
+            if dist > 0.0 and self._bucket_on:
+                self._bump_move(bucket, dist)
+        if dist > 0.0:
             self._dirty = True
 
-    def _scan_click(self, wall, mono):
+    def _scan_click(self, mono, bucket):
         """点击分支：5 次 GetAsyncKeyState + 纯比较。异常由 scan_once 捕获。
 
         状态用两个预分配缓冲 ping-pong：每帧原地写 cur，算完上升沿再与 prev 交换。
@@ -334,9 +339,29 @@ class MouseModule:
         today = self._today["click"]
         session = self._session["click"]
         with self._lock:
-            metrics.apply_clicks(today, edges, mono, wall, window)
-            metrics.apply_clicks(session, edges, mono, wall, window)
+            hit = metrics.apply_clicks(today, edges, mono, window)
+            metrics.apply_clicks(session, edges, mono, window)
+            if self._bucket_on:
+                self._bump_click(bucket, len(hit))
         self._dirty = True
+
+    def _bump_move(self, bucket, dist):
+        """本帧位移累加到当前桶（调用方已持锁）。"""
+        slot = self._buckets.get(bucket)
+        if slot is None:
+            slot = metrics.new_bucket()
+            self._buckets[bucket] = slot
+        slot["move_px"] += dist
+        self._buckets_dirty = True
+
+    def _bump_click(self, bucket, count):
+        """本帧点击累加到当前桶（调用方已持锁）。double 不是独立事件，不入桶。"""
+        slot = self._buckets.get(bucket)
+        if slot is None:
+            slot = metrics.new_bucket()
+            self._buckets[bucket] = slot
+        slot["click_total"] += count
+        self._buckets_dirty = True
 
     def _recover(self, branch):
         """该分支本帧成功：把 error 状态收回基线，并清掉异常文字。
@@ -369,22 +394,20 @@ class MouseModule:
 
     # -- 跨天 ------------------------------------------------------------
     def on_rollover(self, date):
-        """跨天结算：先把旧一天的最终值落盘，再清零今日（session 保留）。"""
+        """跨天结算：先 flush 旧日的表与桶，再清零今日（session 保留）。"""
         moment = date if isinstance(date, datetime) else datetime.combine(date, datetime.min.time())
         with self._lock:
-            self._finalize_locked()               # 在途段仍归旧的一天
             self._flush_state(force=True)
             self._flush_table(force=True)
+            self._flush_buckets(force=True)       # 旧日的桶全部落盘后才清空
             self._day = moment.strftime("%Y-%m-%d")
             self._day_key = (moment.year, moment.month, moment.day)
             metrics.reset_move(self._today["move"])
             metrics.reset_click(self._today["click"])
+            self._buckets.clear()
+            self._buckets_dirty = False
             self._dirty = False
         # 新的一天从空开始：不写任何行，等首次动作（§8 空日不写）
-
-    def _finalize_locked(self):
-        metrics.finalize_segment(self._today["move"], self._min_seg)
-        metrics.finalize_segment(self._session["move"], self._min_seg)
 
     # -- 落盘（分级，§8）------------------------------------------------
     def _has_activity(self):
@@ -411,11 +434,26 @@ class MouseModule:
         with self._lock:
             row = store.build_row(self._day, self._today["move"], self._today["click"],
                                   self._mm_per_px, self._dpi, self._pointer_scale,
-                                  self._hand_mode, self._move_on, self._click_on)
+                                  self._move_on, self._click_on)
             store.upsert_daily(self.storage, row)
             self._dirty = False
             self._fatal = None
         return row
+
+    def _flush_buckets(self, force=False):
+        """写 buckets.csv：整日块覆盖，与 daily 同频。分桶关或全天空桶时不写。"""
+        if not self._bucket_on:
+            return None
+        if not force and not self._buckets_dirty:
+            return None
+        with self._lock:
+            if not self._buckets:
+                return None
+            store.upsert_buckets(self.storage, self._day, self._buckets,
+                                 self._bucket_minutes)
+            self._buckets_dirty = False
+            self._fatal = None
+        return store.bucket_path(self.storage)
 
     def _after_frame(self, mono):
         """定时落盘调度。热路径只到第一行的两次浮点比较。"""
@@ -431,12 +469,13 @@ class MouseModule:
             self._next_table = mono + self._table_interval
             try:
                 self._flush_table()
+                self._flush_buckets()
             except Exception as exc:
                 self._fail(exc)
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """§6 结构：架构 §6.2 四字段 + 嵌套 today/session + 四项首末次时间。"""
+        """架构 §6.2 四字段 + 嵌套 today/session + 两项首末次时间（移动）。"""
         with self._lock:
             move_on = self._move_on
             click_on = self._click_on
@@ -454,8 +493,6 @@ class MouseModule:
                 "session": session,
                 "first_move": metrics.hms(self._today["move"]["first_move"]) if move_on else None,
                 "last_move": metrics.hms(self._today["move"]["last_move"]) if move_on else None,
-                "first_click": metrics.hms(self._today["click"]["first_click"]) if click_on else None,
-                "last_click": metrics.hms(self._today["click"]["last_click"]) if click_on else None,
                 "mode": "poll",
                 "effective_mode": "poll",
                 "state": state,
@@ -466,7 +503,14 @@ class MouseModule:
 
     def _move_view(self, move):
         return metrics.move_view(move, self._mm_per_px, self._dpi,
-                                 self._pointer_scale, self._hand_mode)
+                                 self._pointer_scale, self._buckets_active())
+
+    def _buckets_active(self):
+        """当日非零桶数。分桶关 -> None（未采集）；开且无事件 -> 0（观测到 0）。"""
+        if not self._bucket_on:
+            return None
+        return sum(1 for slot in self._buckets.values()
+                   if slot["click_total"] > 0 or slot["move_px"] > 0.0)
 
     def _aggregate(self):
         """聚合状态：任一 error -> error；任一 degraded -> degraded；否则 ok（§7）。"""
@@ -542,7 +586,6 @@ class MouseModule:
         if self._move_on and self._move_state != "error":
             self._move_state = "degraded"
         self._move_degrade = RAWINPUT_DEFERRED
-        self._hand_mode = metrics.HAND_MODE_ESTIMATE
 
     def _raw_input_available(self):
         ctx = self.platform_ctx

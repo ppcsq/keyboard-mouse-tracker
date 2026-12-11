@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mouse 模块装配与落盘离线测试（docs/20-mouse.md §9 的集成部分）。
+"""mouse 模块装配与落盘离线测试（docs/20-mouse.md 的集成部分）。
 
 运行:
     python src/modules/mouse/tests/test_module.py
@@ -8,7 +8,6 @@
 不读真实光标、不读真实按键、不 sleep、毫秒内跑完数百秒。
 """
 
-import json
 import os
 import shutil
 import sys
@@ -120,18 +119,15 @@ class ModuleTestBase(unittest.TestCase):
         for _ in range(count):
             self.frame(advance)
 
-    def settle(self):
-        """结算在途段（与 stop() 同一条路径）。
-
-        距离只在段结算时入账（legacy 行为：停顿 > gap_ms、瞬移、跨天、stop 才结算），
-        所以断言 screen_px 之前必须先结算，否则读到的是"进行中的段"。
-        """
-        with self.module._lock:
-            self.module._finalize_locked()
-
     # -- 读盘 ------------------------------------------------------------
     def daily_rows(self):
         return self.storage.read_csv(store.daily_path(self.storage))
+
+    def bucket_rows(self):
+        return self.storage.read_csv(store.bucket_path(self.storage))
+
+    def bucket_file(self):
+        return store.bucket_path(self.storage)
 
     def state_json(self):
         return self.storage.read_json(store.state_path(self.storage))
@@ -150,8 +146,14 @@ class StructureTests(ModuleTestBase):
         self.assertIsNone(snap["error"])
         self.assertEqual(set(snap["today"]), {"move", "click"})
         self.assertEqual(set(snap["session"]), {"move", "click"})
-        self.assertIsNone(snap["today"]["click"]["wheel"])     # 未采集 -> None
+        self.assertEqual(set(snap["today"]["move"]),
+                         {"move_px", "screen_m", "hand_m", "hand_mode", "buckets_active"})
+        self.assertEqual(set(snap["today"]["click"]),
+                         {"left", "right", "middle", "x1", "x2", "double", "total"})
         self.assertEqual(snap["today"]["click"]["total"], 0)
+        self.assertIsNone(snap["today"]["move"]["buckets_active"])   # 分桶关 -> None
+        self.assertNotIn("first_click", snap)
+        self.assertNotIn("last_click", snap)
 
     def test_每帧只调六次系统函数(self):
         m = self.build(cursor=FakeCursor([(0, 0), (4, 0), (8, 0)]))
@@ -180,7 +182,7 @@ class StructureTests(ModuleTestBase):
             snap = m.snapshot()
         finally:
             mouse_module.win32 = origin
-        self.assertGreater(snap["today"]["move"]["screen_px"], 0)
+        self.assertGreater(snap["today"]["move"]["move_px"], 0)
         self.assertEqual(snap["today"]["click"]["left"], 1)
 
     def test_默认采集源取自平台模块(self):
@@ -219,6 +221,7 @@ class ClickAssemblyTests(ModuleTestBase):
         click = m.snapshot()["today"]["click"]
         self.assertEqual(click["left"], 3)
         self.assertEqual(click["double"], 1)         # 三击只算一次
+        self.assertEqual(click["total"], 3)          # double 不重复计入
 
     def test_侧键与中键分别计数(self):
         m = self.build()
@@ -235,23 +238,36 @@ class ClickAssemblyTests(ModuleTestBase):
 
 
 class MoveAssemblyTests(ModuleTestBase):
-    def test_直线累加与段数(self):
+    def test_直线累加(self):
         points = [(4 * i, 0) for i in range(101)]
         m = self.build(cursor=FakeCursor(points))
         self.frames(len(points))
         m.stop()
         snap = m.snapshot()
-        self.assertAlmostEqual(snap["today"]["move"]["screen_px"], 400.0, places=6)
-        self.assertEqual(snap["today"]["move"]["segments"], 1)
+        self.assertAlmostEqual(snap["today"]["move"]["move_px"], 400.0, places=6)
         self.assertAlmostEqual(snap["today"]["move"]["screen_m"], 400 * 600 / 2560 / 1000, places=3)
 
-    def test_停顿切段_间隔超阈值(self):
+    def test_停顿不切段_距离照常累加(self):
+        """删段切分后，停顿不再丢弃任何位移。"""
         m = self.build(cursor=FakeCursor([(0, 0), (20, 0), (40, 0)]))
         self.frame(0.031)
         self.frame(0.031)
-        self.frame(0.8)                 # 停顿 800 ms > gap_ms
+        self.frame(0.8)                 # 停顿 800 ms（旧实现会在此切段）
         m.stop()
-        self.assertEqual(m.snapshot()["today"]["move"]["segments"], 2)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 40.0)
+
+    def test_3000px跳变不计距离(self):
+        """关键回归：锁屏/UAC 恢复时的一次大跳变不得变成假位移。
+
+        删掉段切分后，跳变过滤是唯一防线：>max_jump_px 既不计距离也不计入桶。
+        """
+        m = self.build(cursor=FakeCursor([(0, 0), (3000, 0), (3004, 0)]))
+        self.frame()
+        self.frame()                    # 3000 px 跳变帧
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 0.0)
+        self.frame()                    # 跳变后从新位置继续
+        m.stop()
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 4.0)
 
     def test_光标读取失败不产生假位移(self):
         cursor = FakeCursor([(0, 0), (0, 0)])
@@ -260,15 +276,14 @@ class MoveAssemblyTests(ModuleTestBase):
         cursor.error = RuntimeError("GetCursorPos 失败")
         self.frame()
         self.assertEqual(m.snapshot()["move_state"], "error")   # 分支异常被隔离
-        self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 0.0)
         cursor.error = None
         for _ in range(3):
             self.frame()
-        self.settle()
-        self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 0.0)
 
     def test_移动分支抛异常后丢弃last_pos(self):
-        """§7 裁决（7-3）：异常帧的位置不可信，必须丢 last_pos。
+        """异常帧的位置不可信，必须丢 last_pos。
 
         不丢的话，恢复帧会把"异常期间用户挪过的那段位移"一次性算进来：
         这里恢复帧坐标已到 (2000, 0)，2000 < max_jump_px(2500)，跳变过滤兜不住，
@@ -282,15 +297,13 @@ class MoveAssemblyTests(ModuleTestBase):
         self.assertEqual(m.snapshot()["move_state"], "error")
         cursor.error = None
         self.frame()                                   # 恢复帧，坐标已跳到 (2000, 0)
-        self.settle()
-        self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
-        self.assertEqual(m.snapshot()["today"]["move"]["segments"], 0)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 0.0)
 
     def test_光标签名为None时跳过(self):
         cursor = FakeCursor([(0, 0), None, (100, 0)])
         m = self.build(cursor=cursor)
         self.frames(3)
-        self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], 0.0)
         self.assertEqual(m.snapshot()["state"], "ok")
 
 
@@ -320,12 +333,11 @@ class IsolationTests(ModuleTestBase):
 
         m._read_key = boom            # 直接替换注入点，模拟点击分支内部异常
         self.frames(2)
-        self.settle()
         snap = m.snapshot()
         self.assertEqual(snap["click_state"], "error")
         self.assertEqual(snap["move_state"], "ok")
         self.assertEqual(snap["state"], "error")
-        self.assertGreater(snap["today"]["move"]["screen_px"], 0)
+        self.assertGreater(snap["today"]["move"]["move_px"], 0)
 
 
 class PersistenceTests(ModuleTestBase):
@@ -357,23 +369,24 @@ class PersistenceTests(ModuleTestBase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(list(row.keys()), store.DAILY_FIELDS)
-        self.assertEqual(len(row), 19)
+        self.assertEqual(len(row), 14)
         self.assertEqual(row["date"], "2026-12-10")
-        px = float(row["screen_px"])
+        px = float(row["move_px"])
         self.assertAlmostEqual(float(row["screen_m"]), px * 600 / 2560 / 1000, places=6)
-        self.assertEqual(row["hand_counts"], "")     # 未采集 -> 空串
-        self.assertEqual(row["click_wheel"], "")     # poll 取不到滚轮
-        self.assertEqual(row["hand_mode"], "estimate")
-        self.assertEqual(int(row["segments"]), 1)
+        self.assertEqual(int(row["click_total"]), 1)
         self.assertEqual(int(row["click_left"]), 1)
+        self.assertEqual(int(row["click_double"]), 0)
+        self.assertGreater(float(row["hand_m"]), 0)
 
-    def test_未采集记空_state里是null(self):
+    def test_state里只有新字段(self):
         m = self.build(cursor=FakeCursor([(0, 0), (8, 0)]))
         self.frames(2)
         m.stop()
         payload = self.state_json()
-        self.assertIsNone(payload["today"]["move"]["hand_counts"])
-        self.assertIsNone(payload["today"]["click"]["wheel"])
+        self.assertEqual(set(payload["today"]["move"]),
+                         {"move_px", "first_move", "last_move"})
+        self.assertEqual(set(payload["today"]["click"]),
+                         {"left", "right", "middle", "x1", "x2", "double"})
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["date"], "2026-12-10")
         self.assertIn("boot_ts", payload)
@@ -408,20 +421,19 @@ class PersistenceTests(ModuleTestBase):
         row = self.daily_rows()[0]
         for column in store.CLICK_COLUMNS:
             self.assertEqual(row[column], "")
-        self.assertGreater(float(row["screen_px"]), 0)
+        self.assertGreater(float(row["move_px"]), 0)
 
     def test_跨天重置与session保留(self):
         m = self.build(cursor=FakeCursor([(i * 4, 0) for i in range(27)]))
         self.frames(26)                    # 100 px
         self.clock.set_now(datetime(2026, 12, 11, 0, 0, 1))
         self.frame()                       # 跨零点后的第一帧
-        self.settle()
         snap = m.snapshot()
-        self.assertEqual(snap["today"]["move"]["screen_px"], 4.0)     # 今日已清零后重算
-        self.assertGreater(snap["session"]["move"]["screen_px"], 100.0)
+        self.assertEqual(snap["today"]["move"]["move_px"], 4.0)       # 今日已清零后重算
+        self.assertGreater(snap["session"]["move"]["move_px"], 100.0)
         rows = {row["date"]: row for row in self.daily_rows()}
         self.assertIn("2026-12-10", rows)
-        self.assertAlmostEqual(float(rows["2026-12-10"]["screen_px"]), 100.0, places=6)
+        self.assertAlmostEqual(float(rows["2026-12-10"]["move_px"]), 100.0, places=6)
         self.assertNotIn("2026-12-11", rows)      # 新一天无动作前不写行
 
     def test_重启继承逐项相加(self):
@@ -439,15 +451,12 @@ class PersistenceTests(ModuleTestBase):
         )
         second._restore()
         snap = second.snapshot()
-        self.assertAlmostEqual(snap["today"]["move"]["screen_px"], 120.0, places=6)
+        self.assertAlmostEqual(snap["today"]["move"]["move_px"], 120.0, places=6)
         self.assertEqual(snap["today"]["click"]["left"], 1)
-        self.assertGreaterEqual(snap["today"]["move"]["segments"], 1)
         # 继续累加
         second.scan_once()
         second.scan_once()
-        second._finalize_locked()
-        self.assertAlmostEqual(second.snapshot()["today"]["move"]["screen_px"], 124.0, places=6)
-        self.assertIsNone(self.state_json()["today"]["move"]["hand_counts"])
+        self.assertAlmostEqual(second.snapshot()["today"]["move"]["move_px"], 124.0, places=6)
         second.stop()
 
     def test_幂等_stop两次不重复落盘(self):
@@ -455,12 +464,12 @@ class PersistenceTests(ModuleTestBase):
         self.frames(11)
         m.stop()
         csv_writes, json_writes = self.storage.csv_writes, self.storage.json_writes
-        px = m.snapshot()["session"]["move"]["screen_px"]
+        px = m.snapshot()["session"]["move"]["move_px"]
         m.stop()
         m.stop()
         self.assertEqual(self.storage.csv_writes, csv_writes)
         self.assertEqual(self.storage.json_writes, json_writes)
-        self.assertEqual(m.snapshot()["session"]["move"]["screen_px"], px)
+        self.assertEqual(m.snapshot()["session"]["move"]["move_px"], px)
 
     def test_启动与停止的完整周期(self):
         """start() 会起真实线程，但采集源全是假函数；这里只验证不崩、状态正常。"""
@@ -471,6 +480,102 @@ class PersistenceTests(ModuleTestBase):
         finally:
             m.stop()
         self.assertEqual(m.snapshot()["mode"], "poll")
+
+
+class BucketTests(ModuleTestBase):
+    """§2.3 / §3：15 分钟分桶，默认关，只写非零桶，跨天先 flush 旧日再清空。"""
+
+    def test_分桶_开关关闭时不产生文件(self):
+        m = self.build(cursor=FakeCursor([(i * 4, 0) for i in range(11)]),
+                       keys=FakeKeys([0x01]))
+        self.frames(11)
+        m.stop()
+        self.assertFalse(os.path.exists(self.bucket_file()))
+        self.assertIsNone(m.snapshot()["today"]["move"]["buckets_active"])
+
+    def test_分桶_开关开且无事件时buckets_active为0(self):
+        m = self.build(cfg={"bucket_enabled": True})
+        self.frames(3)
+        self.assertEqual(m.snapshot()["today"]["move"]["buckets_active"], 0)
+        m.stop()
+        self.assertFalse(os.path.exists(self.bucket_file()))   # 全零桶不写
+
+    def test_分桶_只写非零桶且列序正确(self):
+        m = self.build(cfg={"bucket_enabled": True},
+                       cursor=FakeCursor([(i * 4, 0) for i in range(11)]),
+                       keys=FakeKeys([0x01]))
+        self.frames(11)
+        m.stop()
+        rows = self.bucket_rows()
+        self.assertEqual(list(rows[0].keys()), store.BUCKET_FIELDS)
+        self.assertEqual(len(rows), 1)                 # 09:00 一个桶，其余 95 格不写
+        self.assertEqual(rows[0]["bucket_start"], "09:00")
+        self.assertEqual(rows[0]["date"], "2026-12-10")
+        self.assertEqual(int(rows[0]["click_total"]), 1)
+        self.assertEqual(float(rows[0]["move_px"]), 40.0)
+        self.assertEqual(m.snapshot()["today"]["move"]["buckets_active"], 1)
+
+    def test_分桶_位移与点击分别累加(self):
+        m = self.build(cfg={"bucket_enabled": True},
+                       cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
+                       keys=FakeKeys())
+        self.frames(10)                                # 09:00 桶：36 px
+        self.keys.down = {0x01}
+        self.frame()                                   # 09:00 桶：+4 px、+1 次点击
+        self.keys.down = set()
+        self.frame(900.0)                              # 跳到 09:15 桶
+        self.frame()                                   # 09:15 桶：+4 px
+        m.stop()
+        rows = {r["bucket_start"]: r for r in self.bucket_rows()}
+        self.assertEqual(set(rows), {"09:00", "09:15"})
+        self.assertEqual(float(rows["09:00"]["move_px"]), 40.0)
+        self.assertEqual(int(rows["09:00"]["click_total"]), 1)
+        self.assertEqual(float(rows["09:15"]["move_px"]), 8.0)
+        self.assertEqual(int(rows["09:15"]["click_total"]), 0)
+        self.assertEqual(m.snapshot()["today"]["move"]["buckets_active"], 2)
+
+    def test_分桶边界_23点59分归入23点45桶(self):
+        m = self.build(cfg={"bucket_enabled": True}, keys=FakeKeys([0x01]))
+        self.clock.set_now(datetime(2026, 12, 10, 23, 59, 50))
+        self.frame()
+        m.stop()
+        rows = self.bucket_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["bucket_start"], "23:45")
+        self.assertEqual(rows[0]["date"], "2026-12-10")   # 不越到次日
+
+    def test_分桶_跨天先flush旧日再清空(self):
+        m = self.build(cfg={"bucket_enabled": True},
+                       cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
+                       keys=FakeKeys([0x01]))
+        self.frames(10)                                # 12-10 09:00 桶
+        self.clock.set_now(datetime(2026, 12, 11, 0, 0, 1))
+        self.frame()                                   # 跨天：先 flush 旧日，再记新日
+        m.stop()
+        rows = self.bucket_rows()
+        by_date = {}
+        for row in rows:
+            by_date.setdefault(row["date"], []).append(row["bucket_start"])
+        self.assertEqual(by_date["2026-12-10"], ["09:00"])
+        self.assertEqual(by_date["2026-12-11"], ["00:00"])
+        self.assertEqual(m.snapshot()["today"]["move"]["buckets_active"], 1)
+
+    def test_分桶_之和与日累计一致(self):
+        m = self.build(cfg={"bucket_enabled": True},
+                       cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
+                       keys=FakeKeys())
+        for _ in range(5):
+            self.keys.down = {0x02}
+            self.frame()
+            self.keys.down = set()
+            self.frame()
+        m.stop()
+        daily = self.daily_rows()[0]
+        rows = self.bucket_rows()
+        self.assertEqual(sum(int(r["click_total"]) for r in rows),
+                         int(daily["click_total"]))
+        self.assertAlmostEqual(sum(float(r["move_px"]) for r in rows),
+                               float(daily["move_px"]), places=6)
 
 
 class DegradeTests(ModuleTestBase):
@@ -501,8 +606,8 @@ class DegradeTests(ModuleTestBase):
             m.stop()
         rows = self.daily_rows()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["hand_mode"], "estimate")
-        self.assertGreater(float(rows[0]["screen_px"]), 0)
+        self.assertGreater(float(rows[0]["move_px"]), 0)
+        self.assertEqual(m.snapshot()["today"]["move"]["hand_mode"], "estimate")
 
 
 if __name__ == "__main__":

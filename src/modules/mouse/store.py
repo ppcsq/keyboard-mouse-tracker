@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""mouse 模块落盘逻辑（对应 docs/20-mouse.md §4 / §8）。
+"""mouse 模块落盘逻辑（对应 docs/20-mouse.md §4 / §8，CR-004 后的列集）。
 
-两个文件、两种频率，互不替代：
-    data/mouse_daily.csv    一天一行，19 列（移动 + 点击合并），10 min + 跨天 + stop
-    data/mouse_state.json   今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
+三个文件、两种频率：
+    data/mouse_daily.csv     一天一行，14 列（移动 + 点击合并），10 min + 跨天 + stop
+    data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认关闭
+    data/mouse_state.json    今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
 
 所有 I/O 都走 core/storage.Storage（内部已是 .tmp + os.replace 原子写），
 本文件不自己写盘，也不在任何热路径上被调用。
 
-未采集一律写空串（不是 0）：hand_counts（无 Raw Input）、click_wheel（poll 取不到）、
-以及分项开关关闭的一侧整组列。
+分项开关关闭的一侧整组写空串。
 """
 
 try:                       # 作为包被导入
@@ -19,23 +19,26 @@ except ImportError:        # 作为测试/独立文件被导入
 
 SCHEMA_VERSION = 1
 DAILY_NAME = "mouse_daily.csv"
+BUCKET_NAME = "mouse_buckets.csv"
 STATE_NAME = "mouse_state.json"
 
-# §4.1：19 列。顺序即文件列序，不得增删（UI 与迁移脚本按列名读取）
+# §2.1：14 列。顺序即文件列序。
 DAILY_FIELDS = [
     "schema_version", "date",
-    "screen_px", "screen_m", "hand_counts", "hand_m", "hand_mode", "segments",
-    "click_left", "click_right", "click_middle", "click_x1", "click_x2",
-    "click_double", "click_wheel",
-    "first_move", "last_move", "first_click", "last_click",
+    "move_px", "screen_m", "hand_m",
+    "click_total", "click_left", "click_right", "click_middle", "click_x1", "click_x2",
+    "click_double",
+    "first_move", "last_move",
 ]
+
+# §2.3：分桶表 5 列。
+BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "click_total", "move_px"]
 
 BOOT_MATCH_S = 120        # 与 keyboard 一致：开机时间相差 120 s 内视为同一次开机
 
-MOVE_COLUMNS = ("screen_px", "screen_m", "hand_counts", "hand_m",
-                "hand_mode", "segments", "first_move", "last_move")
-CLICK_COLUMNS = ("click_left", "click_right", "click_middle", "click_x1", "click_x2",
-                 "click_double", "click_wheel", "first_click", "last_click")
+MOVE_COLUMNS = ("move_px", "screen_m", "hand_m", "first_move", "last_move")
+CLICK_COLUMNS = ("click_total", "click_left", "click_right", "click_middle",
+                 "click_x1", "click_x2", "click_double")
 
 
 # --------------------------------------------------------------------------
@@ -43,6 +46,10 @@ CLICK_COLUMNS = ("click_left", "click_right", "click_middle", "click_x1", "click
 # --------------------------------------------------------------------------
 def daily_path(storage):
     return storage.daily_path("mouse")
+
+
+def bucket_path(storage):
+    return storage.path(BUCKET_NAME)
 
 
 def state_path(storage):
@@ -76,24 +83,18 @@ def fmt_px(value):
 # 每日表
 # --------------------------------------------------------------------------
 def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
-              hand_mode, move_on=True, click_on=True):
-    """组装一天的 19 列。分项关闭的一侧整组写空（§5）。"""
+              move_on=True, click_on=True):
+    """组装一天的 14 列。分项关闭的一侧整组写空。"""
     row = {name: "" for name in DAILY_FIELDS}
     row["schema_version"] = SCHEMA_VERSION
     row["date"] = day
 
     if move_on and move is not None:
-        px = float(move["screen_px"])
-        row["screen_px"] = fmt_px(px)
+        px = float(move["move_px"])
+        row["move_px"] = fmt_px(px)
         row["screen_m"] = fmt_float(metrics.screen_meters(px, mm_per_px), 6)
-        row["hand_counts"] = fmt_float(move["hand_counts"], 6)
-        if hand_mode == metrics.HAND_MODE_COUNTS:
-            hand_m = metrics.hand_meters_counts(move["hand_counts"], mouse_dpi)
-        else:
-            hand_m = metrics.hand_meters_estimate(px, mouse_dpi, pointer_scale)
-        row["hand_m"] = fmt_float(hand_m, 6)
-        row["hand_mode"] = hand_mode or ""
-        row["segments"] = int(move["segments"])
+        row["hand_m"] = fmt_float(
+            metrics.hand_meters_estimate(px, mouse_dpi, pointer_scale), 6)
         row["first_move"] = metrics.hms(move["first_move"])
         row["last_move"] = metrics.hms(move["last_move"])
 
@@ -101,10 +102,8 @@ def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
         counts = click["counts"]
         for name in metrics.CLICK_KEYS:
             row["click_" + name] = int(counts[name])
+        row["click_total"] = int(metrics.click_total(click))
         row["click_double"] = int(click["double"])
-        row["click_wheel"] = "" if click["wheel"] is None else int(click["wheel"])
-        row["first_click"] = metrics.hms(click["first_click"])
-        row["last_click"] = metrics.hms(click["last_click"])
 
     return row
 
@@ -128,7 +127,40 @@ def daily_has_date(storage, day):
 
 
 # --------------------------------------------------------------------------
-# 状态 JSON（§4.2）
+# 分桶表（§3.2：只写非零桶，整日块覆盖该 date 的所有行）
+# --------------------------------------------------------------------------
+def read_buckets(storage):
+    return storage.read_csv(bucket_path(storage))
+
+
+def upsert_buckets(storage, day, buckets, minutes=metrics.BUCKET_MINUTES):
+    """buckets: {桶号: {"click_total": int, "move_px": float}}。
+
+    覆盖该 date 的全部桶行（其他日期不动），按 bucket_start 升序。
+    全零桶不写：夜间不产生行，UI 画曲线时按 96 格补零。
+    """
+    path = bucket_path(storage)
+    rows = [r for r in read_buckets(storage) if r.get("date") and r["date"] != day]
+    for index in sorted(buckets):
+        slot = buckets[index]
+        clicks = int(slot["click_total"])
+        px = float(slot["move_px"])
+        if clicks <= 0 and px <= 0.0:
+            continue
+        rows.append({
+            "schema_version": SCHEMA_VERSION,
+            "date": day,
+            "bucket_start": metrics.bucket_label(index, minutes),
+            "click_total": clicks,
+            "move_px": fmt_px(px),
+        })
+    rows.sort(key=lambda r: (r.get("date", ""), r.get("bucket_start", "")))
+    storage.write_csv(path, BUCKET_FIELDS, rows)
+    return path
+
+
+# --------------------------------------------------------------------------
+# 状态 JSON
 # --------------------------------------------------------------------------
 def load_state(storage):
     data = storage.read_json(state_path(storage))
@@ -179,8 +211,6 @@ def restore_pair(state_section, now_dt):
     click = metrics.click_from_payload(section.get("click"))
     move["first_move"] = parse_hms((section.get("move") or {}).get("first_move"), now_dt)
     move["last_move"] = parse_hms((section.get("move") or {}).get("last_move"), now_dt)
-    click["first_click"] = parse_hms((section.get("click") or {}).get("first_click"), now_dt)
-    click["last_click"] = parse_hms((section.get("click") or {}).get("last_click"), now_dt)
     return move, click
 
 
