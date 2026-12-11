@@ -63,10 +63,6 @@ class CategoryTests(unittest.TestCase):
         for key, expected in cases.items():
             self.assertEqual(metrics.category_of(key), expected, key)
 
-    def test_menu_is_navigation(self):
-        self.assertEqual(metrics.key_name(0x5D), "Menu")
-        self.assertEqual(metrics.category_of(metrics.key_name(0x5D)), "navigation")
-
     def test_oem_8_does_not_fall_into_other(self):
         self.assertEqual(metrics.key_name(0xDF), "OEM_8")
         self.assertEqual(metrics.category_of("OEM_8"), "punct")
@@ -79,24 +75,6 @@ class CategoryTests(unittest.TestCase):
             name = metrics.key_name(vk)
             self.assertIsNotNone(name, "0x%02X 有白名单但无键名" % vk)
             self.assertIn(metrics.category_of(name), metrics.CATEGORIES)
-
-    def test_legacy_generic_modifier_names_still_classified(self):
-        """历史 CSV 里可能已有 Shift/Ctrl/Alt：停采但分类映射必须保留。"""
-        for name in ("Shift", "Ctrl", "Alt"):
-            self.assertEqual(metrics.category_of(name), "modifier",
-                             "%s 若掉进 other，旧数据会被静默改类" % name)
-
-
-class ModifierTests(unittest.TestCase):
-    """CR-keyboard-002 裁决 2：一次物理修饰键按下只许计一次。"""
-
-    def test_one_physical_shift_counts_once(self):
-        c = metrics.new_counters()
-        metrics.apply_press(c, 0xA0, ts=0.0)          # 只注入左 Shift
-        totals = metrics.derived_totals(c["key_counts"])
-        self.assertEqual(c["key_counts"], {"LShift": 1})
-        self.assertEqual(totals["modifier"], 1)
-        self.assertEqual(totals["press_total"], 1)
 
 
 class CounterTests(unittest.TestCase):

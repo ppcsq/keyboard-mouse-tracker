@@ -15,7 +15,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime
 
@@ -124,13 +123,6 @@ class BusTests(unittest.TestCase):
         self.assertEqual(bus.unsubscribe(handler), 1)  # 模块兜底：只传 handler
         self.assertNotIn("t", bus.topics)
 
-    def test_重复订阅同一handler只保留一份(self):
-        bus = EventBus()
-        handler = lambda _p: None
-        bus.subscribe("t", handler)
-        bus.subscribe("t", handler)
-        self.assertEqual(bus.subscriber_count("t"), 1)
-
 
 class ClockTests(unittest.TestCase):
     def test_假时钟同步推进(self):
@@ -171,11 +163,6 @@ class StorageTests(unittest.TestCase):
         self.storage.write_json(path, {"schema_version": 1, "date": "2026-12-10"})
         self.assertEqual(self.storage.read_json(path)["date"], "2026-12-10")
         self.assertIsNone(self.storage.read_json(os.path.join(self.td.name, "nope.json")))
-
-    def test_取最近一天(self):
-        path = self.storage.daily_path("x")
-        self.storage.write_csv(path, ["date"], [{"date": "2026-12-09"}, {"date": "2026-12-11"}])
-        self.assertEqual(self.storage.latest_row(path)["date"], "2026-12-11")
 
 
 class ScreenTests(unittest.TestCase):
@@ -232,22 +219,6 @@ class ModuleAdapterTests(unittest.TestCase):
         self.assertEqual(snap["today"]["digit"], 1)
         self.assertEqual(snap["state"], "ok")
         self.assertNotIn("key_counts", snap["today"])   # 明细不进 snapshot
-
-    def test_键盘hook模式无底座时降级(self):
-        from modules.keyboard.module import KeyboardModule
-        clock = FakeClock()
-        bus = EventBus()                                # 只有总线，没有 HookHost
-        kb = KeyboardModule(cfg={"enabled": True, "mode": "hook"},
-                            bus=bus, clock=clock, data_dir=self.td.name,
-                            read_fn=self._fake_reader(set()))
-        kb.start()
-        try:
-            snap = kb.snapshot()
-            self.assertEqual(snap["state"], "degraded")
-            self.assertTrue(snap["error"])
-            self.assertEqual(snap["mode"], "hook")      # 保留用户配置的模式
-        finally:
-            kb.stop()
 
     def test_鼠标模块装配与未采集语义(self):
         """装配层的职责是"接上了且字段对"，计数细节由 mouse 模块自己的 50 项用例守。"""

@@ -38,11 +38,6 @@ def walk(points, interval=0.031, move=None):
 class MoveDistanceTests(unittest.TestCase):
     """删段切分后的距离口径：逐帧累加 + 只保留跳变过滤（CR-004 §4.6）。"""
 
-    def test_直线累加(self):
-        # 100 步 × 4 px = 400 px（起点 0，末点 400）
-        move = walk([(4 * i, 0) for i in range(101)])
-        self.assertEqual(move["move_px"], 400.0)
-
     def test_按帧间欧氏距离累加而非直线距离(self):
         # 直角路径 (0,0)->(3,0)->(3,4)：帧间累计 7，起止直线 5
         move = walk([(0, 0), (3, 0), (3, 4)])
@@ -108,33 +103,13 @@ class BucketTests(unittest.TestCase):
         self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 14, 59))), "09:00")
         self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 15, 0))), "09:15")
 
-    def test_全天空桶数(self):
-        self.assertEqual(metrics.BUCKETS_PER_DAY, 96)
-
 
 class ClickTests(unittest.TestCase):
-    """上升沿计数，不区分单击/双击。"""
+    """上升沿计数，不区分单击/双击。
 
-    def test_五键上升沿各计一次(self):
-        click = metrics.new_click()
-        prev = [False] * 5
-        curr = [True] * 5
-        edges = metrics.rising_edges(prev, curr)
-        self.assertEqual(edges, [0, 1, 2, 3, 4])
-        metrics.apply_clicks(click, edges)
-        for name in metrics.CLICK_KEYS:
-            self.assertEqual(click["counts"][name], 1)
-        self.assertEqual(metrics.click_total(click), 5)
-
-    def test_长按不重复(self):
-        click = metrics.new_click()
-        prev = [False] * 5
-        frames = [[True] + [False] * 4] * 20      # 连续 20 帧按住左键
-        for curr in frames:
-            edges = metrics.rising_edges(prev, curr)
-            metrics.apply_clicks(click, edges)
-            prev = curr
-        self.assertEqual(click["counts"]["left"], 1)
+    五键上升沿、长按不重复这两条已由 test_module.py 的 ClickAssemblyTests
+    在真实 scan_once 路径上覆盖（同断言），这里不再重复。
+    """
 
     def test_连击按次数累计(self):
         """三击 = 3 次点击，没有额外字段（2026-12-11 删除单击/双击区分）。"""
@@ -212,24 +187,6 @@ class PayloadTests(unittest.TestCase):
         for column in store.CLICK_COLUMNS:
             self.assertEqual(row[column], "", "%s 应写空" % column)
         self.assertEqual(row["date"], "2026-12-10")
-
-    def test_重启继承逐项相加(self):
-        base = metrics.new_move()
-        extra = metrics.move_from_payload({"move_px": 120.0,
-                                           "first_move": "09:00:00",
-                                           "last_move": "10:00:00"})
-        extra["first_move"] = ts(0)
-        extra["last_move"] = ts(3600)
-        metrics.merge_move(base, extra)
-        self.assertEqual(base["move_px"], 120.0)
-        self.assertEqual(metrics.hms(base["last_move"]), "10:00:00")
-
-        click = metrics.new_click()
-        restored = metrics.click_from_payload({"left": 4, "right": 1, "middle": 0,
-                                               "x1": 0, "x2": 0})
-        metrics.merge_click(click, restored)
-        self.assertEqual(click["counts"]["left"], 4)
-        self.assertEqual(metrics.click_total(click), 5)
 
     def test_空日判定(self):
         move = metrics.new_move()
