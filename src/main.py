@@ -298,12 +298,19 @@ class App:
              "label": "分时段统计",
              "type": "bool",
              "value": bool(self.cfg.global_section.get("bucket_enabled", False))},
+            {"key": "global.autostart",
+             "label": "开机自启",
+             "type": "bool",
+             "value": autostart_enabled()},
         ]
 
     def set_setting(self, key, value):
         """托盘回调入口。白名单分发，未知键直接拒绝。"""
         if key == "global.bucket_enabled":
             self.set_bucket_enabled(value)
+            return
+        if key == "global.autostart":
+            set_autostart(value)
             return
         raise KeyError("未知设置项: %s" % key)
 
@@ -501,6 +508,51 @@ def _safe_save(config, logger):
         config.save()
     except Exception as exc:
         logger.warning("配置写回失败: %r", exc)
+
+
+# --------------------------------------------------------------------------
+# 开机自启
+# --------------------------------------------------------------------------
+# 用启动文件夹而不是注册表 Run：后者是恶意软件常用键，会明显抬高杀软误报。
+def _autostart_path():
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu",
+                        "Programs", "Startup", "input-tracker.cmd")
+
+
+def _autostart_command():
+    py = os.path.join(ROOT, "python", "pythonw.exe")
+    entry = os.path.join(ROOT, "app", "src", "main.pyc")
+    if not os.path.isfile(py):                 # 仓库里直接跑源码
+        py = sys.executable
+    if not os.path.isfile(entry):
+        entry = os.path.join(HERE, "main.py")
+    return '@echo off\r\nstart "" "%s" "%s"\r\n' % (py, entry)
+
+
+def autostart_enabled():
+    path = _autostart_path()
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return ROOT.lower() in fh.read().lower()
+    except OSError:
+        return False
+
+
+def set_autostart(enabled):
+    path = _autostart_path()
+    if path is None:
+        raise RuntimeError("APPDATA 未定义，无法设置开机自启")
+    if enabled:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="ascii", newline="\r\n") as fh:
+            fh.write(_autostart_command())
+    elif os.path.isfile(path):
+        os.remove(path)
 
 
 # --------------------------------------------------------------------------
