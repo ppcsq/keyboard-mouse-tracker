@@ -455,6 +455,16 @@ class MouseModule:
             self._fatal = None
         return store.bucket_path(self.storage)
 
+    def flush(self):
+        """立即把内存计数落盘，不等 10 min 定时器。
+
+        供托盘「查看图表」这类"我现在就要看"的场景调用：报告是纯读文件的，
+        不先落盘就会看到最多 10 分钟前的数据。空日不写任何文件。
+        """
+        self._flush_state(force=True)
+        self._flush_table(force=True)
+        return self._flush_buckets(force=True)
+
     def _after_frame(self, mono):
         """定时落盘调度。热路径只到第一行的两次浮点比较。"""
         if mono < self._next_state and mono < self._next_table:

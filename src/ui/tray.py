@@ -153,6 +153,7 @@ class TrayApp:
                 items.append(pystray.MenuItem(line, None, enabled=False))
             items.append(pystray.Menu.SEPARATOR)
 
+        items.append(pystray.MenuItem("查看图表", self._on_report))
         items.append(pystray.MenuItem("打开数据目录", self._on_open_dir))
         paused = bool(model.get("paused"))
         items.append(pystray.MenuItem("继续记录" if paused else "暂停记录",
@@ -170,6 +171,15 @@ class TrayApp:
             except Exception as exc:
                 if self._logger is not None:
                     self._logger.warning("打开目录失败: %r", exc)
+
+    def _on_report(self, icon=None, item=None):
+        fn = self._actions.get("report")
+        if fn:
+            try:
+                fn()
+            except Exception as exc:
+                if self._logger is not None:
+                    self._logger.warning("生成图表失败: %r", exc)
 
     def _on_toggle_pause(self, icon=None, item=None):
         desired = not self._paused

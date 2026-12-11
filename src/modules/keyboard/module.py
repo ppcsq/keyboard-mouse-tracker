@@ -411,6 +411,15 @@ class KeyboardModule:
                    for index, count in self._buckets.items() if count > 0}
         return store.upsert_buckets(self.buckets_file, self._day, buckets)
 
+    def flush(self):
+        """立即把内存计数落盘，不等 10 min 定时器。
+
+        供托盘「查看图表」这类"我现在就要看"的场景调用：报告是纯读文件的，
+        不先落盘就会看到最多 10 分钟前的数据。空日不写任何文件（§6.1）。
+        """
+        self.save_state_only()
+        return self.save_tables(force=True)
+
     def _flush_loop(self):
         while not self._stop_evt.wait(0.5):
             self._tick()

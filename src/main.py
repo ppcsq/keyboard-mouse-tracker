@@ -362,6 +362,7 @@ class App:
         from ui import tray as tray_mod
         actions = {
             "open_dir": self.open_data_dir,
+            "report": self.open_report,
             "pause": self.pause,
             "resume": self.resume,
             "quit": self.stop,
@@ -383,6 +384,30 @@ class App:
             os.startfile(self.data_dir)          # noqa: S606
         else:
             self.logger.info("数据目录: %s", self.data_dir)
+
+    # -- 图表 ------------------------------------------------------------
+    def flush_modules(self):
+        """让各模块立刻落盘。模块没实现 flush() 就跳过，不得阻断。"""
+        for name in self._order:
+            module = self.modules.get(name)
+            flush = getattr(module, "flush", None)
+            if not callable(flush):
+                continue
+            try:
+                flush()
+            except Exception as exc:
+                self.logger.warning("模块 %s 落盘失败: %r", name, exc)
+
+    def open_report(self):
+        """生成当日分桶图表并用默认浏览器打开。纯读 data/，不采集。"""
+        import report as report_mod
+        self.flush_modules()                     # 否则最多看到 10 分钟前的数据
+        day = self.clock.today()
+        path = report_mod.write_report(self.data_dir, day, REPORTS_DIR)
+        self.logger.info("图表报告: %s", path)
+        if sys.platform == "win32":
+            os.startfile(path)                   # noqa: S606
+        return path
 
 
 def _safe_save(config, logger):

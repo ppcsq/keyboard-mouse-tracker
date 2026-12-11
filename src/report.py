@@ -229,7 +229,7 @@ def build_chart_svg(day):
     out.append('<title>%s 分桶图表</title>' % _esc(day["date"]))
 
     band = PLOT_W / float(count)
-    bar_w = max(1.0, band * 0.78)
+    bar_w = min(max(1.0, band * 0.78), 56.0)   # 上限防「只有 1 个桶」时画成一根巨柱
     inset = (band - bar_w) / 2.0
 
     for order, (title, unit, color, data) in enumerate(panels):

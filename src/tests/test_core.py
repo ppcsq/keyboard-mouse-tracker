@@ -292,6 +292,15 @@ class MainAssemblyTests(unittest.TestCase):
             self.assertIn(section["state"], VALID_STATES)
             self.assertTrue(section["lines"])
 
+    def test_两个模块都提供flush接口(self):
+        """托盘「查看图表」前会调 flush()，缺了这个方法就只能看到 10 分钟前的数据。"""
+        cfg = Config.load(self.cfg_path, LOGGER)
+        app = app_main.App(cfg, LOGGER, data_dir=self.td.name).build()
+        for name in ("mouse", "keyboard"):
+            flush = getattr(app.modules[name], "flush", None)
+            self.assertTrue(callable(flush), name)
+        app.flush_modules()                              # 空日不得抛异常
+
     def test_跨天广播被发出(self):
         cfg = Config.load(self.cfg_path, LOGGER)
         app = app_main.App(cfg, LOGGER, data_dir=self.td.name).build()
