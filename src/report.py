@@ -68,8 +68,8 @@ LEFT = 62
 RIGHT = 22
 PLOT_W = W - LEFT - RIGHT
 PANEL_H = 128
-PANEL_GAP = 50
-TOP = 30
+PANEL_GAP = 70      # 面板间距：要容下上一面的「0」与下一面的标题
+TOP = 42          # 顶部留白要容下「标题 + 峰值刻度」两层，否则首面标题会被裁掉
 XAXIS_H = 32
 
 
@@ -349,19 +349,21 @@ def build_chart_svg(day):
         base = top + PANEL_H
         peak = _nice_max(max(data.values()) if data else 0.0)
 
+        # 标题离面板再让开一点：峰值刻度就在顶线上，原来只差 4px
         out.append('<text x="%d" y="%d" class="pt" fill="var(--fg)">%s</text>'
-                   % (LEFT, top - 10, _esc(title)))
+                   % (LEFT, top - 22, _esc(title)))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
                    'stroke-width="1"/>' % (LEFT, base, W - RIGHT, base))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
                    'stroke-width="1" stroke-dasharray="3 3"/>'
                    % (LEFT, top, W - RIGHT, top))
+        # 两个刻度都落在自己的线**上方**（baseline 而非居中）：
+        # 居中对齐时半个字压在基线上，看着像贴着线、也离下一面标题更近
         out.append('<text x="%d" y="%d" class="ax" fill="var(--muted)" '
-                   'text-anchor="end" dominant-baseline="central">0</text>'
-                   % (LEFT - 8, base))
+                   'text-anchor="end">0</text>' % (LEFT - 12, base - 5))
         out.append('<text x="%d" y="%d" class="ax" fill="var(--muted)" '
-                   'text-anchor="end" dominant-baseline="central">%s</text>'
-                   % (LEFT - 8, top, _esc(_fmt_value(peak, unit))))
+                   'text-anchor="end">%s</text>'
+                   % (LEFT - 12, top - 5, _esc(_fmt_value(peak, unit))))
 
         if not data:
             out.append('<text x="%d" y="%d" class="empty" fill="var(--muted)" '
