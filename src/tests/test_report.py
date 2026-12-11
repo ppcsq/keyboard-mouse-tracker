@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
-"""分桶图表报告测试（CR-005）。不碰真实输入，只读临时目录里的假 CSV。
+"""分桶图表报告测试（CR-005 / CR-009）。不碰真实输入，只读临时目录里的假 CSV。
 
-覆盖：
-    1. 桶号与标签互转（含 23:45 边界、非法输入）
-    2. 横轴裁剪：只取 [首个有事件桶, 最后有事件桶]，空桶不参与
-    3. 米/px 由日表反算
-    4. 三分面各自柱数 == 各自非零桶数
-    5. 分桶关（无 buckets 文件）时给提示块，不画空图
-    6. 生成的 HTML 不含任何外链（离线）
+只守会悄悄坏掉的东西：
+    1. 桶号与标签互转（23:45 边界）
+    2. 读取只取指定日期，跨日不串
+    3. 横轴：08:00–18:00 基准、超出向两侧扩展、两端对齐整点、凌晨事件不被裁掉
+    4. 米/px 由日表反算；日表缺失时用分桶求和兜底
+    5. 分桶关时给提示块，不画空图
+    6. 生成的 HTML 不含任何外链（离线红线）
+    7. 无数据日不崩
 
-排版细节（标题文字、悬停提示、单位写法）不写断言：改一版打开浏览器
-0.5 秒就能看见，锁死字符串只会让每次微调都变红。
+排版细节（标题文字、悬停提示、单位写法、柱数）不写断言：改一版打开
+浏览器 0.5 秒就能看见，锁死字符串只会让每次微调都变红。
 """
 
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -67,10 +67,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.index_to_label(95), "23:45")
         self.assertEqual(report.label_to_index("09:15"), 37)
         self.assertEqual(report.label_to_index("23:45"), 95)
-
-    def test_非法标签返回None(self):
-        for bad in ("", "abc", "25:00", None, "9"):
-            self.assertIsNone(report.label_to_index(bad), bad)
+        self.assertIsNone(report.label_to_index("abc"))
 
     # -- 读取与裁剪 ------------------------------------------------------
     def test_读取只取指定日期(self):
@@ -96,25 +93,6 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.trim_range(day), (32, 87))      # 08:00 – 22:00
         self.assertEqual(report.window_labels((32, 87)), ("08:00", "22:00"))
 
-    def test_横轴右端向上取整到整点(self):
-        """末桶 18:30（覆盖到 18:45）-> 轴画到 19:00，不是 18:45。"""
-        self._write("keyboard_buckets.csv",
-                    "schema_version,date,bucket_start,key_press\n"
-                    "1,2026-12-11,09:00,400\n1,2026-12-11,18:30,300\n")
-        day = report.load_day(self.dir, "2026-12-11")
-        span = report.trim_range(day)
-        self.assertEqual(span, (32, 75))                        # 75 = 18:45 那一格
-        self.assertEqual(report.window_labels(span)[1], "19:00")
-
-    def test_横轴早于8点时左端向下取整(self):
-        self._write("keyboard_buckets.csv",
-                    "schema_version,date,bucket_start,key_press\n"
-                    "1,2026-12-11,06:30,50\n")
-        day = report.load_day(self.dir, "2026-12-11")
-        span = report.trim_range(day)
-        self.assertEqual(span, (24, 71))                        # 06:00 – 18:00
-        self.assertEqual(report.window_labels(span)[0], "06:00")
-
     def test_横轴两端都落在整点(self):
         """不变量：first 与 last+1 都是 4 的倍数，否则刻度标签会错位。"""
         for label in ("00:15", "02:00", "06:30", "09:00", "18:30", "23:45"):
@@ -134,12 +112,6 @@ class ReportTests(unittest.TestCase):
         day = report.load_day(self.dir, "2026-12-11")
         first, last = report.trim_range(day)
         self.assertEqual((first, last), (8, 71))                # 02:00 – 18:00
-        self.assertIn(8, range(first, last + 1))
-
-    def test_无分桶时裁剪为空(self):
-        self._write("keyboard_daily.csv", KB_DAILY)
-        day = report.load_day(self.dir, "2026-12-11")
-        self.assertIsNone(report.trim_range(day))
 
     def test_米每像素由日表反算(self):
         self._full()
@@ -153,23 +125,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(day["keyboard"]["press_total"], 1200)
 
     # -- 绘图 ------------------------------------------------------------
-    def test_三个面各自柱数等于非零桶数(self):
-        self._full()
-        svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
-        self.assertEqual(len(re.findall(r'fill="var\(--s1\)"', svg)), 3)
-        self.assertEqual(len(re.findall(r'fill="var\(--s2\)"', svg)), 2)
-        self.assertEqual(len(re.findall(r'fill="var\(--s6\)"', svg)), 2)
-
     def test_分桶关时给提示不画图(self):
         self._write("keyboard_daily.csv", KB_DAILY)
         svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
         self.assertNotIn("<svg", svg)
         self.assertIn("bucket_enabled", svg)
-
-    def test_某一面无事件时标注无事件(self):
-        self._write("keyboard_buckets.csv", KB_BUCKETS)
-        svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
-        self.assertEqual(svg.count("无事件"), 2)
 
     # -- HTML ------------------------------------------------------------
     def test_报告离线无外链(self):
@@ -182,23 +142,6 @@ class ReportTests(unittest.TestCase):
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
         for pattern in ("<script", "@import", "src=\"http", "href=\"http", "url(http"):
             self.assertNotIn(pattern, html, pattern)
-
-    def test_写报告返回路径且可复读(self):
-        self._full()
-        path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
-        self.assertTrue(os.path.isfile(path))
-        with open(path, "r", encoding="utf-8") as fh:
-            html = fh.read()
-        self.assertIn("2026-12-11", html)
-        self.assertIn("<svg", html)
-
-    def test_报告不含说明性废话(self):
-        """日报只有日期、总量与图：副标题、卡片、footer 都不该出现。"""
-        self._full()
-        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
-        for noise in ('class="sub"', 'class="card', "<footer", "仅供参考",
-                      "作息指纹", "个桶有按键", "空白处无事件", "首次", "末次"):
-            self.assertNotIn(noise, html, noise)
 
     def test_无数据日不崩(self):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))

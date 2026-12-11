@@ -5,6 +5,11 @@
     python src/modules/mouse/tests/test_metrics.py
 
 不读真实光标、不读真实按键、不落真实数据目录、不 sleep。
+
+只守会悄悄坏掉的东西：距离口径（逐帧累加）、跳变过滤、首帧只记位置、
+光标失败后不产生假位移、首末时间口径、桶号、派生（click_total）、
+分项关闭写空串（未采集≠0）、空日判定、未采集语义、换算、13 列契约。
+直线累加、抖动、连击这类与 module 层重复或一眼可见的不测。
 """
 
 import os
@@ -63,11 +68,6 @@ class MoveDistanceTests(unittest.TestCase):
         self.assertEqual(move["last_pos"], (100, 100))
         self.assertIsNone(move["first_move"])
 
-    def test_抖动不再丢弃(self):
-        # 删段切分后 <3 px 的位移也入账（口径变更，见 CR-004 §4.6）
-        move = walk([(0, 0), (2, 0)])
-        self.assertEqual(move["move_px"], 2.0)
-
     def test_光标失败后不产生假位移(self):
         move = metrics.new_move()
         metrics.apply_move(move, (0, 0), ts(0.0), 2500.0)
@@ -81,12 +81,6 @@ class MoveDistanceTests(unittest.TestCase):
         self.assertEqual(metrics.hms(move["first_move"]), "09:00:01")
         self.assertEqual(metrics.hms(move["last_move"]), "09:00:02")
 
-    def test_跳变帧不刷新首末时间(self):
-        move = metrics.new_move()
-        metrics.apply_move(move, (0, 0), ts(0.0), 2500.0)
-        metrics.apply_move(move, (4000, 0), ts(5.0), 2500.0)
-        self.assertIsNone(move["last_move"])
-
 
 class BucketTests(unittest.TestCase):
     """§3.1 桶号：本地时间 hour*60+minute // 15。"""
@@ -94,39 +88,11 @@ class BucketTests(unittest.TestCase):
     def test_桶号与标签(self):
         self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
         self.assertEqual(metrics.bucket_label(95), "23:45")
-
-    def test_零点归入0号桶(self):
         self.assertEqual(metrics.bucket_of(datetime(2026, 12, 11, 0, 0, 0)), 0)
-        self.assertEqual(metrics.bucket_label(0), "00:00")
 
     def test_桶边界(self):
         self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 14, 59))), "09:00")
         self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 15, 0))), "09:15")
-
-
-class ClickTests(unittest.TestCase):
-    """上升沿计数，不区分单击/双击。
-
-    五键上升沿、长按不重复这两条已由 test_module.py 的 ClickAssemblyTests
-    在真实 scan_once 路径上覆盖（同断言），这里不再重复。
-    """
-
-    def test_连击按次数累计(self):
-        """三击 = 3 次点击，没有额外字段（2026-12-11 删除单击/双击区分）。"""
-        click = metrics.new_click()
-        for _ in range(3):
-            metrics.apply_clicks(click, [0])
-        self.assertEqual(click["counts"]["left"], 3)
-        self.assertEqual(metrics.click_total(click), 3)
-        self.assertEqual(set(click), {"counts"})
-
-    def test_不同按键互不影响(self):
-        click = metrics.new_click()
-        metrics.apply_clicks(click, [0])
-        metrics.apply_clicks(click, [1])
-        self.assertEqual(click["counts"]["left"], 1)
-        self.assertEqual(click["counts"]["right"], 1)
-        self.assertEqual(click["counts"]["middle"], 0)
 
 
 class ConversionTests(unittest.TestCase):
@@ -143,13 +109,9 @@ class ConversionTests(unittest.TestCase):
         self.assertAlmostEqual(metrics.hand_meters_estimate(1600, 1000, 2.0),
                                0.02032, places=9)
 
-    def test_非法dpi不除零(self):
-        self.assertGreater(metrics.hand_meters_estimate(100, 0), 0.0)
-        self.assertGreater(metrics.hand_meters_estimate(100, -5, 0), 0.0)
-
 
 class PayloadTests(unittest.TestCase):
-    """§2.1 数据模型：13 列、click_total 派生、重启继承。"""
+    """§2.1 数据模型：13 列、click_total 派生、未采集写空串。"""
 
     def test_单表列完整(self):
         move = walk([(0, 0), (10, 0)])

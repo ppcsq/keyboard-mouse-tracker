@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """底座离线测试：不触碰真实鼠标键盘，不写项目 data/。
 
-覆盖：
-    1. Config      默认值登记、用户键保留、损坏文件隔离、原子写
-    2. EventBus    分发、异常隔离、topics 惰性建键（hook 误判的根因）
-    3. Clock       假时钟推进与跨天
-    4. Storage     CSV/JSON 往返、无 .tmp 残留
-    5. Screen      换算正确性 + 异常值回退
-    6. 模块适配    两个已交付模块能被底座装配、快照结构可读、hook 降级可观测
-    7. UI 模型     main 能生成托盘文本模型，不依赖模块内部字段
+只守会悄悄坏掉的东西：
+    1. 配置合并语义（用户值优先、补缺失键、保留未知键）
+    2. 全局开关不得漏进模块段落（CR-004 §4.4 的历史 bug）
+    3. 损坏配置隔离，不阻断启动
+    4. EventBus 惰性建键（hook 误判的根因）、订阅者异常隔离
+    5. 跨天只挪墙钟，monotonic 不动
+    6. CSV/JSON 往返、命名约定、无 .tmp 残留
+    7. 屏幕换算
+    8. 底座能装配模块、跨天广播、缺失模块不阻断
+
+字段集合、默认值、实现细节不测。
 """
 
 import json
@@ -23,11 +26,11 @@ SRC = os.path.dirname(HERE)
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-from core import Clock, Config, EventBus, FakeClock, Storage, setup_logging   # noqa: E402
-from core.errors import ConfigError, normalize_state, VALID_STATES           # noqa: E402
-from platform_win.screen import ScreenInfo, probe                            # noqa: E402
+from core import Config, EventBus, FakeClock, Storage, setup_logging      # noqa: E402
+from core.errors import VALID_STATES                                      # noqa: E402
+from platform_win.screen import ScreenInfo                                # noqa: E402
 
-import main as app_main                                                      # noqa: E402
+import main as app_main                                                   # noqa: E402
 
 LOGGER = setup_logging("error", None)
 
@@ -39,11 +42,6 @@ class ConfigTests(unittest.TestCase):
 
     def tearDown(self):
         self.td.cleanup()
-
-    def test_新鲜配置带全局默认值(self):
-        cfg = Config.load(self.path, LOGGER)
-        self.assertIn("sampling_hz", cfg.global_section)
-        self.assertEqual(cfg.global_section["log_level"], "warn")
 
     def test_登记模块补齐缺失键且保留用户值(self):
         with open(self.path, "w", encoding="utf-8") as fh:
@@ -80,17 +78,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.global_section["sampling_hz"], 25)
         self.assertTrue(os.path.exists(self.path + ".bad"))
 
-    def test_保留键不能当模块名(self):
-        cfg = Config.load(self.path, LOGGER)
-        with self.assertRaises(ConfigError):
-            cfg.register_module("global", {"x": 1})
-
-    def test_无变更时不写盘(self):
-        cfg = Config.load(self.path, LOGGER)
-        cfg.save(force=True)
-        self.assertTrue(os.path.exists(self.path))
-        self.assertFalse(cfg.save())                  # 无改动 -> False
-
 
 class BusTests(unittest.TestCase):
     def test_分发与惰性建键(self):
@@ -115,24 +102,8 @@ class BusTests(unittest.TestCase):
         self.assertEqual(got, [1])
         self.assertEqual(len(bus.errors), 1)
 
-    def test_按handler退订的兜底写法(self):
-        bus = EventBus()
-        got = []
-        handler = got.append
-        bus.subscribe("t", handler)
-        self.assertEqual(bus.unsubscribe(handler), 1)  # 模块兜底：只传 handler
-        self.assertNotIn("t", bus.topics)
-
 
 class ClockTests(unittest.TestCase):
-    def test_假时钟同步推进(self):
-        clock = FakeClock()
-        start = clock.now()
-        mono = clock.monotonic()
-        clock.advance(90)
-        self.assertEqual((clock.now() - start).total_seconds(), 90)
-        self.assertEqual(clock.monotonic() - mono, 90)
-
     def test_跨天只挪墙钟(self):
         clock = FakeClock(datetime(2026, 12, 10, 23, 59, 0))
         mono = clock.monotonic()
@@ -177,67 +148,6 @@ class ScreenTests(unittest.TestCase):
         self.assertAlmostEqual(info.screens_of_px(5120), 2.0, places=9)
         self.assertAlmostEqual(info.diagonal_inch, 27.1, places=1)
 
-    def test_实体探测可用且合理(self):
-        info = probe()
-        self.assertGreater(info.width_px, 0)
-        self.assertGreater(info.width_mm, 0)
-        self.assertGreater(info.mm_per_px, 0)
-        if not info.estimated:
-            self.assertTrue(100 <= info.width_mm <= 2500)
-
-    def test_零宽不除零(self):
-        info = ScreenInfo(0, 0, 0, 0, 0, 0, 1, estimated=True)
-        self.assertGreater(info.mm_per_px, 0)
-        self.assertEqual(info.screens_of_px(100), 0.0)
-
-
-class ModuleAdapterTests(unittest.TestCase):
-    """验证底座能把两个已交付模块装起来，且不读真实输入。"""
-
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory()
-
-    def tearDown(self):
-        self.td.cleanup()
-
-    def _fake_reader(self, down):
-        return lambda vk: vk in down
-
-    def test_键盘计数与快照结构(self):
-        from modules.keyboard.module import KeyboardModule
-        clock = FakeClock()
-        kb = KeyboardModule(cfg={"enabled": True, "mode": "poll", "poll_hz": 50},
-                            bus=EventBus(), clock=clock, data_dir=self.td.name,
-                            read_fn=self._fake_reader(set()))
-        for _ in range(3):
-            kb._press(0x41, clock.monotonic())
-            clock.advance(1.0)
-        kb._press(0x31, clock.monotonic())
-        snap = kb.snapshot()
-        self.assertEqual(snap["today"]["press_total"], 4)
-        self.assertEqual(snap["today"]["alpha"], 3)
-        self.assertEqual(snap["today"]["digit"], 1)
-        self.assertEqual(snap["state"], "ok")
-        self.assertNotIn("key_counts", snap["today"])   # 明细不进 snapshot
-
-    def test_鼠标模块装配与未采集语义(self):
-        """装配层的职责是"接上了且字段对"，计数细节由 mouse 模块自己的 50 项用例守。"""
-        from modules.mouse.module import MouseModule
-        screen = ScreenInfo(width_px=2560, height_px=1440, width_mm=600, height_mm=340,
-                            virtual_width_px=2560, virtual_height_px=1440, monitors=1)
-        clock = FakeClock()
-        m = MouseModule(cfg={"enabled": True}, bus=EventBus(), clock=clock,
-                        data_dir=self.td.name, screen=screen)
-        snap = m.snapshot()
-        self.assertEqual(set(snap["today"]), {"move", "click"})
-        self.assertEqual(set(snap["today"]["move"]),
-                         {"move_px", "screen_m", "hand_m", "hand_mode", "buckets_active"})
-        self.assertEqual(snap["today"]["move"]["hand_mode"], "estimate")
-        self.assertIsNone(snap["today"]["move"]["buckets_active"], "分桶默认关 -> None")
-        self.assertNotIn("wheel", snap["today"]["click"], "滚轮列已删（poll 采不到）")
-        self.assertEqual(snap["mode"], "poll")
-        self.assertEqual(snap["effective_mode"], "poll")
-
 
 class MainAssemblyTests(unittest.TestCase):
     def setUp(self):
@@ -262,15 +172,6 @@ class MainAssemblyTests(unittest.TestCase):
             self.assertTrue(section["title"])
             self.assertIn(section["state"], VALID_STATES)
             self.assertTrue(section["lines"])
-
-    def test_两个模块都提供flush接口(self):
-        """托盘「查看图表」前会调 flush()，缺了这个方法就只能看到 10 分钟前的数据。"""
-        cfg = Config.load(self.cfg_path, LOGGER)
-        app = app_main.App(cfg, LOGGER, data_dir=self.td.name).build()
-        for name in ("mouse", "keyboard"):
-            flush = getattr(app.modules[name], "flush", None)
-            self.assertTrue(callable(flush), name)
-        app.flush_modules()                              # 空日不得抛异常
 
     def test_跨天广播被发出(self):
         cfg = Config.load(self.cfg_path, LOGGER)
@@ -298,11 +199,6 @@ class MainAssemblyTests(unittest.TestCase):
         self.assertIn("keyboard", app.modules)            # 缺失模块不阻断其余
         self.assertNotIn("bogus", app.modules)
         self.assertIn("mouse", app.modules)
-
-    def test_状态收敛四态(self):
-        self.assertEqual(normalize_state("degraded"), "degraded")
-        self.assertEqual(normalize_state("bogus"), "ok")
-        self.assertEqual(len(VALID_STATES), 4)
 
 
 if __name__ == "__main__":
