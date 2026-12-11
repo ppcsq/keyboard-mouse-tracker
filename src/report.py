@@ -60,12 +60,12 @@ THEME_DARK = {
     "card": "#1e2128", "s1": "#60a5fa", "s2": "#2dd4bf", "s6": "#fbbf24",
 }
 
-W = 900
+W = 1560
 LEFT = 62
 RIGHT = 22
 PLOT_W = W - LEFT - RIGHT
-PANEL_H = 96
-PANEL_GAP = 44
+PANEL_H = 128
+PANEL_GAP = 50
 TOP = 30
 XAXIS_H = 32
 
@@ -400,6 +400,7 @@ def build_chart_svg(day):
 # 「采不到」与「没按」必须看得出来，否则你会以为那天没碰过小键盘。
 KB_UNITS = 23          # 主键区 15u + 间隔 0.5 + 导航 3u + 间隔 0.5 + 小键盘 4u
 KB_ROWS = 6            # 功能行 + 5 行主键区
+KB_PAD = 2             # 键位图铺满整张画布，只留 2px；不迁就柱状图的左留白
 KB_OPACITY = (0.15, 0.32, 0.52, 0.75)
 
 _KEY_CELLS = (
@@ -537,15 +538,16 @@ def build_keyboard_svg(keys):
                 '（<code>keyboard_keys.csv</code> 里没有这一天的记录）。</div>')
 
     steps = _kb_thresholds(max(counts.values()))
-    u = PLOT_W / float(KB_UNITS)
-    height = int(round(KB_ROWS * u + 44))
+    # 铺满整张画布：键盘不迁就柱状图的 62px 左留白，那 62px 是给纵轴刻度的
+    u = (W - 2.0 * KB_PAD) / float(KB_UNITS)
+    height = int(round(KB_ROWS * u + 52))
 
     out = ['<svg viewBox="0 0 %d %d" width="100%%" role="img" '
            'xmlns="http://www.w3.org/2000/svg">' % (W, height)]
     out.append('<title>键盘键位热力图</title>')
 
     for label, name, cx, cy, cw, ch in _KEY_CELLS:
-        x, y = LEFT + cx * u + 1.0, cy * u + 1.0
+        x, y = KB_PAD + cx * u + 1.0, cy * u + 1.0
         w, h = cw * u - 2.0, ch * u - 2.0
         rect = ('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3"'
                 % (x, y, w, h))
@@ -572,20 +574,20 @@ def build_keyboard_svg(keys):
                    % (x + w / 2.0, y + h / 2.0, cls, _esc(label)))
 
     # 图例：每档标出实际次数区间。相对峰值分档不加说明会误导。
-    legend_y = KB_ROWS * u + 20
-    cursor = LEFT
+    legend_y = KB_ROWS * u + 22
+    cursor = KB_PAD
     for index, (low, high) in enumerate(_kb_ranges(steps)):
-        out.append('<rect x="%.1f" y="%.1f" width="10" height="10" rx="2" '
+        out.append('<rect x="%.1f" y="%.1f" width="12" height="12" rx="2" '
                    'fill="var(--s1)" fill-opacity="%s"/>'
                    % (cursor, legend_y, KB_OPACITY[index]))
         text = _kb_range_label(low, high)
         out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
                    'dominant-baseline="central">%s</text>'
-                   % (cursor + 15, legend_y + 5, _esc(text)))
-        cursor += 15 + 7 * len(text) + 18
+                   % (cursor + 17, legend_y + 6, _esc(text)))
+        cursor += 17 + 7 * len(text) + 24
     out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
                'dominant-baseline="central">次 · 虚线框＝采不到</text>'
-               % (cursor, legend_y + 5))
+               % (cursor, legend_y + 6))
 
     # 布局外的键：数据里有、104 布局上没有。不列出来就会静默丢掉。
     extra = sorted((k for k in counts if k not in _KB_NAMES),
@@ -595,7 +597,7 @@ def build_keyboard_svg(keys):
         if len(extra) > 8:
             text += " 等 %d 个" % len(extra)
         out.append('<text x="%d" y="%d" class="cap-off" fill="var(--muted)">'
-                   '布局外：%s</text>' % (LEFT, int(legend_y + 26), _esc(text)))
+                   '布局外：%s</text>' % (KB_PAD, int(legend_y + 28), _esc(text)))
 
     out.append('</svg>')
     return "".join(out)
@@ -610,16 +612,16 @@ _CSS = """
 *{box-sizing:border-box}
 body{margin:0;padding:28px 24px 36px;background:var(--bg);color:var(--fg);
 font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
-.wrap{max-width:980px;margin:0 auto}
-h1{font-size:15px;font-weight:500;margin:0 0 20px}
+.wrap{max-width:1560px;margin:0 auto}
+h1{font-size:16px;font-weight:500;margin:0 0 22px}
 svg{display:block}
 .pt{font-size:13px;font-weight:500}
 .ax{font-size:11px}
 .empty{font-size:12px}
 .notice{color:var(--muted);font-size:13px;padding:16px 0}
-.cap{font-size:9px}
-.cap-off{font-size:8px}
-.sub{font-size:13px;font-weight:500;margin:30px 0 12px}
+.cap{font-size:13px}
+.cap-off{font-size:10px}
+.sub{font-size:14px;font-weight:500;margin:34px 0 14px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
