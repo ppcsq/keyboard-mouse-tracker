@@ -63,7 +63,9 @@ def _signature(model):
         (s.get("title") or "", tuple(s.get("lines") or []), s.get("state"))
         for s in (model.get("sections") or ())
     )
-    return (model.get("tooltip"), bool(model.get("paused")), sections)
+    settings = tuple((s.get("key"), s.get("value"))
+                     for s in (model.get("settings") or ()))
+    return (model.get("tooltip"), bool(model.get("paused")), sections, settings)
 
 
 class TrayApp:
@@ -155,6 +157,12 @@ class TrayApp:
 
         items.append(pystray.MenuItem("查看图表", self._on_report))
         items.append(pystray.MenuItem("打开数据目录", self._on_open_dir))
+
+        settings = [self._render_setting(spec) for spec in (model.get("settings") or [])]
+        if settings:
+            items.extend(settings)
+            items.append(pystray.Menu.SEPARATOR)
+
         paused = bool(model.get("paused"))
         items.append(pystray.MenuItem("继续记录" if paused else "暂停记录",
                                       self._on_toggle_pause))
@@ -163,6 +171,29 @@ class TrayApp:
         return pystray.Menu(*items)
 
     # -- 回调（pystray 在自己的线程里调用，必须快速返回）-----------------
+    def _render_setting(self, spec):
+        """按 type 渲染设置项。本文件不认识任何字段名，只认 label/type/value。"""
+        label = spec.get("label") or spec.get("key") or ""
+        key = spec.get("key")
+        if spec.get("type") == "bool":
+            current = bool(spec.get("value"))
+            return pystray.MenuItem(
+                label,
+                lambda icon, item: self._on_setting(key, not current),
+                checked=lambda item: current,
+            )
+        return pystray.MenuItem("%s（不支持的类型）" % label, None, enabled=False)
+
+    def _on_setting(self, key, value):
+        fn = self._actions.get("set_setting")
+        if fn:
+            try:
+                fn(key, value)
+            except Exception as exc:
+                if self._logger is not None:
+                    self._logger.warning("设置 %s 失败: %r", key, exc)
+        self.refresh()                    # 重建菜单，勾选状态跟着变
+
     def _on_open_dir(self, icon=None, item=None):
         fn = self._actions.get("open_dir")
         if fn:

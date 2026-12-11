@@ -319,7 +319,48 @@ class App:
             "tooltip": self._tooltip(snapshot),
             "sections": sections,
             "paused": self._paused,
+            "settings": self.settings_model(),
         }
+
+    # -- 设置 ------------------------------------------------------------
+    def settings_model(self):
+        """托盘可操作的配置项。tray **只按 type 渲染**，不认识任何字段名。
+
+        新增一项只改这里：bool -> 勾选菜单；choice -> 单选子菜单。
+        """
+        return [
+            {"key": "global.bucket_enabled",
+             "label": "分时段统计",
+             "type": "bool",
+             "value": bool(self.cfg.global_section.get("bucket_enabled", False))},
+        ]
+
+    def set_setting(self, key, value):
+        """托盘回调入口。白名单分发，未知键直接拒绝。"""
+        if key == "global.bucket_enabled":
+            self.set_bucket_enabled(value)
+            return
+        raise KeyError("未知设置项: %s" % key)
+
+    def set_bucket_enabled(self, enabled):
+        """切换分时段统计：写配置 + 让已装配模块立即生效。
+
+        不重启模块：两个模块都支持中途切换（keyboard 用 property 每次读 cfg，
+        mouse 用 `apply_bucket` 重算缓存）。暂停中只写配置，恢复后自然生效。
+        """
+        enabled = bool(enabled)
+        self.cfg.set_global("bucket_enabled", enabled)
+        _safe_save(self.cfg, self.logger)
+        minutes = self.cfg.global_section.get("bucket_minutes", 15)
+        for name in self._order:
+            apply_bucket = getattr(self.modules[name], "apply_bucket", None)
+            if not callable(apply_bucket):
+                continue
+            try:
+                apply_bucket(enabled, minutes)
+            except Exception as exc:
+                self.logger.warning("模块 %s 切换分桶失败: %r", name, exc)
+        self.logger.info("分时段统计：%s", "开" if enabled else "关")
 
     def _tooltip(self, snapshot):
         bits = []
@@ -365,6 +406,7 @@ class App:
         actions = {
             "open_dir": self.open_data_dir,
             "report": self.open_report,
+            "set_setting": self.set_setting,
             "pause": self.pause,
             "resume": self.resume,
             "quit": self.stop,

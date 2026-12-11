@@ -495,6 +495,31 @@ class MouseModule:
             hand_m = metrics.counts_to_meters(move.get("hand_counts") or 0.0, self._dpi)
         return metrics.move_view(move, self._mm_per_px, self._buckets_active(), hand_m)
 
+    def apply_bucket(self, enabled, minutes=None):
+        """中途切换分时段统计：开启从此刻记，关闭前把已累计的桶落盘。
+
+        keyboard 用 property 每次读 cfg，天然支持中途切换；本模块把开关缓存成
+        `_bucket_on`（热路径少一次字典查找），因此必须显式重算。
+        暂停中调用也安全：只改状态，不启动采集。
+        """
+        enabled = bool(enabled)
+        if minutes is not None:
+            self._bucket_minutes = max(1, int(minutes))
+        self.cfg["bucket_enabled"] = enabled
+        if minutes is not None:
+            self.cfg["bucket_minutes"] = self._bucket_minutes
+        if enabled == self._bucket_on:
+            return
+        if not enabled:
+            with self._lock:
+                try:
+                    self._flush_buckets(force=True)   # 先落盘，再停累加
+                except Exception:
+                    pass
+                # 内存里的桶**不清**：`upsert_buckets` 是整日块覆盖，
+                # 清掉后再开启会把当天此前的桶整块抹掉（与 CR-008 同一类坑）。
+        self._bucket_on = enabled
+
     def _buckets_active(self):
         """当日非零桶数。分桶关 -> None（未采集）；开且无事件 -> 0（观测到 0）。"""
         if not self._bucket_on:

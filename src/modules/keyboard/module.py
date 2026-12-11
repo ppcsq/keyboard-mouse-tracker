@@ -405,6 +405,21 @@ class KeyboardModule:
                    for index, count in self._buckets.items() if count > 0}
         return store.upsert_buckets(self.buckets_file, self._day, buckets)
 
+    def apply_bucket(self, enabled, minutes=None):
+        """中途切换分时段统计。`bucket_enabled` 是 property，改 cfg 即生效。
+
+        关闭前把已累计的桶落盘一次，再停累加——否则最后一段会静默丢失。
+        """
+        enabled = bool(enabled)
+        if not enabled:
+            try:
+                self._flush_buckets()      # 此刻 property 仍为真，能写
+            except Exception:
+                pass
+        self.cfg["bucket_enabled"] = enabled
+        if minutes is not None:
+            self.cfg["bucket_minutes"] = max(1, int(minutes))
+
     def flush(self):
         """立即把内存计数落盘，不等 10 min 定时器。
 

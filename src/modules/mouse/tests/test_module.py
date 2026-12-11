@@ -390,6 +390,35 @@ class PersistenceTests(ModuleTestBase):
         second.stop()
 
 
+class UpgradeTests(ModuleTestBase):
+    """运行时切换项。不走帧循环：Poller 会抢跑，坐标序列不可预测。"""
+
+    def test_中途开关分桶(self):
+        """托盘「分时段统计」：开启即生效，关闭前把已有桶落盘再清内存。"""
+        m = self.build(cfg={"bucket_enabled": False})
+        self.assertFalse(m._bucket_on)
+        self.assertEqual(self.bucket_rows(), [])
+
+        m.apply_bucket(True)
+        self.assertTrue(m._bucket_on)
+        m._bump_move(36, 400.0)                  # 模拟一帧位移进桶
+        self.assertEqual(m._buckets_active(), 1)
+
+        m.apply_bucket(False)                    # 关闭：先落盘，再停累加
+        self.assertFalse(m._bucket_on)
+        self.assertIsNone(m._buckets_active())
+        self.assertEqual(len(m._buckets), 1, "关闭不得清内存：整日块覆盖会抹掉当天旧桶")
+
+        rows = self.bucket_rows()
+        self.assertEqual(len(rows), 1, "关闭前的桶必须落盘")
+        self.assertEqual(rows[0]["bucket_start"], "09:00")
+        self.assertEqual(float(rows[0]["move_px"]), 400.0)
+
+        m.apply_bucket(True)                     # 再开启：当天旧桶仍在，可继续累加
+        m._bump_move(36, 100.0)
+        self.assertEqual(m._buckets[36]["move_px"], 500.0)
+
+
 class BucketTests(ModuleTestBase):
     """§2.3 / §3：15 分钟分桶，默认关，只写非零桶，跨天先 flush 旧日再清空。"""
 
