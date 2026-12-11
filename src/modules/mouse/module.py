@@ -1,0 +1,629 @@
+# -*- coding: utf-8 -*-
+"""mouse 模块：鼠标移动 + 鼠标点击（对应 docs/20-mouse.md，合并 mouse_move 与 mouse_click）。
+
+结构与职责（§3.1）:
+    一个 Poller 线程（名 `poll_mouse`），每帧按顺序做三件事：
+        1. GetCursorPos                -> 移动分支（1 次系统调用）
+        2. GetAsyncKeyState × 5        -> 点击分支（5 次系统调用）
+        3. 分发到两个独立分支，各自 try/except（§7 失败隔离）
+    每帧只允许这 6 次输入系统调用；帧内**不做磁盘 I/O、不做日志格式化、不拼字符串**。
+    字符串只出现在落盘与 snapshot 路径上。
+
+失败隔离（§7）:
+    move 与 click 各自维护 state/error，聚合 state 取较严重者。
+    移动分支抛异常时点击照常计数——这是合并唯一的真实技术风险。
+
+未采集不等于 0（§5）:
+    hand_counts（无 Raw Input）、click_wheel（poll 取不到）恒为 None / 空串；
+    分项开关关闭的一侧整组写空，snapshot 对应段返回 None。
+
+落盘分级（§8）:
+    mouse_state.json  30 s + 跨天 + stop；mouse_daily.csv  10 min + 跨天 + stop；
+    空日（screen_px==0 且无点击）两个文件都不写。
+"""
+
+import os
+import threading
+import time
+from datetime import datetime
+
+try:                       # 作为包被导入（main 走这条）
+    from . import metrics, store
+except ImportError:        # 作为独立文件被导入（测试场景）
+    import metrics
+    import store
+
+try:
+    from platform_win import win32
+except ImportError:        # 测试只把模块目录加进 sys.path 时
+    win32 = None
+
+try:
+    from core.storage import Storage as _CoreStorage
+except ImportError:
+    _CoreStorage = None
+
+DEFAULT_STATE_FLUSH_S = 30.0      # §8：state.json 30 s
+DEFAULT_TABLE_FLUSH_S = 600.0     # §8：daily.csv 10 min
+DEFAULT_WINDOW_MS = 500           # 系统双击窗口取不到时的兜底
+
+RAWINPUT_DEFERRED = (
+    "high_precision 需要 platform_win/rawinput.py（未落地）；已降级为估算模式，"
+    "手部距离精度 ±20–50%"
+)
+
+
+def _project_data_dir():
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(os.path.join(here, os.pardir, os.pardir, os.pardir))
+    return os.path.join(root, "data")
+
+
+# --------------------------------------------------------------------------
+# 采集线程
+# --------------------------------------------------------------------------
+class Poller(threading.Thread):
+    """按固定频率调用 Scan()。标称 poll_hz=50，受系统定时器精度限制实际约 32 Hz。
+
+    线程本身**不得因异常退出**（§7）：scan_once 内部已按分支隔离，这里再兜一层，
+    保证任何未预料的异常都不会让采集静默停止（错误由 on_error 上报到模块状态）。
+    """
+
+    def __init__(self, scan, hz=50, stop_evt=None, on_error=None):
+        super().__init__(name="poll_mouse", daemon=True)
+        self._scan = scan
+        self._interval = 1.0 / max(1.0, float(hz))
+        self._stop_evt = stop_evt or threading.Event()
+        self._on_error = on_error
+
+    def run(self):
+        while not self._stop_evt.is_set():
+            try:
+                self._scan()
+            except Exception as exc:          # 兜底：不退出，只上报
+                if self._on_error is not None:
+                    self._on_error(exc)
+            self._stop_evt.wait(self._interval)
+
+
+# --------------------------------------------------------------------------
+# 模块
+# --------------------------------------------------------------------------
+class MouseModule:
+    name = "mouse"
+
+    @staticmethod
+    def default_config():
+        return {
+            "enabled": True,
+            "move_enabled": True,          # 分项开关：可只关移动
+            "click_enabled": True,         # 分项开关：可只关点击（隐私）
+            "poll_hz": 50,                 # 标称；实际约 32 Hz（架构 §4）
+            "gap_ms": 300,
+            "max_jump_px": 2500,
+            "min_segment_px": 3,
+            "mouse_dpi": 1000,
+            "dpi_is_estimate": True,
+            "pointer_scale": 1.0,
+            "high_precision": False,       # 需要 platform_win/rawinput.py
+            "double_click_window_ms": 0,   # 0 = 跟随系统 GetDoubleClickTime
+            "flush_state_s": DEFAULT_STATE_FLUSH_S,
+            "flush_table_s": DEFAULT_TABLE_FLUSH_S,
+        }
+        # 落盘频率是用户可调项（§5 列出 flush_state_s / flush_table_s），
+        # 另有两个同名构造参数仅供测试注入。
+
+    def __init__(self, cfg=None, bus=None, clock=None, storage=None, platform_ctx=None,
+                 data_dir=None, now_fn=None, cursor_fn=None, key_state_fn=None,
+                 screen=None, mono_fn=None, dbl_time_fn=None, boot_ts_fn=None,
+                 state_flush_s=None, table_flush_s=None):
+        self.cfg = dict(self.default_config())
+        self.cfg.update(cfg or {})
+        self.bus = bus
+        self.clock = clock
+        self.platform_ctx = platform_ctx
+
+        self.data_dir = data_dir or _project_data_dir()
+        self.storage = storage if storage is not None else self._make_storage(self.data_dir)
+
+        self._now = now_fn or self._clock_now
+        self._mono = mono_fn or self._clock_mono
+        # 三个可注入的采集源：默认取 platform_win.win32（真实系统调用）
+        self._read_cursor = cursor_fn or (win32.get_cursor_pos if win32 else _no_cursor)
+        self._read_key = key_state_fn or (win32.get_async_key_state if win32 else _no_key)
+        self._dbl_time_fn = dbl_time_fn or (win32.get_double_click_time if win32 else _default_dbl_ms)
+        self._boot_ts_fn = boot_ts_fn or self._system_boot_ts
+
+        self._screen = self._resolve_screen(screen)
+        self._mm_per_px = (self._screen.mm_per_px if self._screen is not None
+                           else metrics.FALLBACK_MM_PER_PX)
+        self._dpi = float(self.cfg.get("mouse_dpi") or metrics.FALLBACK_DPI)
+        self._pointer_scale = float(self.cfg.get("pointer_scale") or 1.0)
+        self._hand_mode = metrics.HAND_MODE_ESTIMATE
+
+        enabled = bool(self.cfg.get("enabled", True))
+        self._move_on = enabled and bool(self.cfg.get("move_enabled", True))
+        self._click_on = enabled and bool(self.cfg.get("click_enabled", True))
+
+        self._gap_s = max(0.0, float(self.cfg.get("gap_ms", 300)) / 1000.0)
+        self._max_jump = float(self.cfg.get("max_jump_px", 2500))
+        self._min_seg = float(self.cfg.get("min_segment_px", 3))
+        self._state_interval = max(1.0, float(
+            state_flush_s if state_flush_s is not None else self.cfg.get("flush_state_s", 30)))
+        self._table_interval = max(1.0, float(
+            table_flush_s if table_flush_s is not None else self.cfg.get("flush_table_s", 600)))
+
+        self._window_s = None              # 首次点击时解析（避免构造期系统调用）
+        self._cfg_window_ms = int(self.cfg.get("double_click_window_ms", 0) or 0)
+
+        self._lock = threading.RLock()
+        self._today = {"move": metrics.new_move(), "click": metrics.new_click()}
+        self._session = {"move": metrics.new_move(), "click": metrics.new_click()}
+        self._click_prev = [False] * len(metrics.MOUSE_VKS)
+
+        now = self._now()
+        self._boot_ts = None
+        self._day = now.strftime("%Y-%m-%d")
+        self._day_key = (now.year, now.month, now.day)
+
+        self._move_base = "ok" if self._move_on else "disabled"
+        self._click_base = "ok" if self._click_on else "disabled"
+        self._move_state = self._move_base
+        self._click_state = self._click_base
+        self._move_error = None
+        self._click_error = None
+        self._move_degrade = None      # 降级原因（不是异常，不随成功帧清除）
+        self._click_degrade = None
+        self._move_fails = 0
+        self._click_fails = 0
+        self._fatal = None                 # 落盘等模块级失败
+
+        self._dirty = False
+        self._poller = None
+        self._subscribed = {}
+        self._stop_evt = threading.Event()
+        mono_now = self._mono()
+        self._next_state = mono_now + self._state_interval
+        self._next_table = mono_now + self._table_interval
+        self._started = False
+        self._stopped = False
+
+    # -- 只读属性 --------------------------------------------------------
+    @property
+    def mode(self):
+        """合并后取消 hook 模式（§6）：配置与生效模式恒为 poll。"""
+        return "poll"
+
+    @property
+    def effective_mode(self):
+        return "poll"
+
+    @property
+    def double_click_window_s(self):
+        return self._window()
+
+    # -- 生命周期 --------------------------------------------------------
+    def start(self):
+        if self._started:
+            return
+        self._started = True
+        self._stopped = False
+        if not self.cfg.get("enabled", True):
+            self._move_state = self._click_state = "disabled"
+            return
+        try:
+            try:
+                self._restore()            # 状态文件损坏不得阻断采集
+            except Exception as exc:
+                self._fail(exc)
+            self._degrade_if_needed()
+            self._stop_evt.clear()
+            self._subscribe()
+            self._poller = Poller(self.scan_once, hz=self.cfg.get("poll_hz", 50),
+                                  stop_evt=self._stop_evt, on_error=self._fail)
+            self._poller.start()
+            now = self._mono()
+            self._next_state = now + self._state_interval
+            self._next_table = now + self._table_interval
+            # 首启即落盘；空日不产生任何文件（§8）
+            self._flush_state(force=True)
+            self._flush_table(force=True)
+        except Exception as exc:           # 采集失败不拖垮整个进程
+            self._fail(exc)
+
+    def stop(self):
+        """幂等：第二次调用不重复落盘、不重复累加（§9 用例）。"""
+        if self._stopped and not self._started:
+            return
+        self._stop_evt.set()
+        if self._poller is not None:
+            self._poller.join(2.0)
+            self._poller = None
+        self._unsubscribe()
+        try:
+            with self._lock:
+                self._finalize_locked()          # 在途段必须结算，否则丢最后一段
+            if self.cfg.get("enabled", True):
+                self._flush_state(force=True)
+                self._flush_table(force=True)
+        except Exception as exc:
+            self._fail(exc)
+        self._started = False
+        self._stopped = True
+
+    # -- 采集（热路径）---------------------------------------------------
+    def scan_once(self):
+        """一帧采样。帧内只做内存操作：无 I/O、无日志、无字符串拼接。"""
+        wall = self._now()
+        if (wall.year, wall.month, wall.day) != self._day_key:
+            # 跨天先结算（与 legacy tick() 同序），保证零点后的第一帧计入新的一天
+            try:
+                self.on_rollover(wall)
+            except Exception as exc:
+                self._fail(exc)
+            wall = self._now()
+        mono = self._mono()
+
+        if self._move_on:
+            try:
+                self._scan_move(wall, mono)
+            except Exception as exc:       # 移动失败：只影响移动
+                self._move_fails += 1
+                self._move_state = "error"
+                self._move_error = str(exc)
+            else:
+                self._move_fails = 0
+                self._recover("move")
+
+        if self._click_on:
+            try:
+                self._scan_click(wall, mono)
+            except Exception as exc:       # 点击失败：不影响移动
+                self._click_fails += 1
+                self._click_state = "error"
+                self._click_error = str(exc)
+            else:
+                self._click_fails = 0
+                self._recover("click")
+
+        self._after_frame(mono)
+
+    def _scan_move(self, wall, mono):
+        """移动分支：1 次 GetCursorPos + 纯计算。异常由 scan_once 捕获。"""
+        pos = self._read_cursor()
+        if pos is None:
+            # §3.2：失败本帧跳过，且不能让恢复时算出一大段假位移
+            metrics.drop_position(self._today["move"])
+            metrics.drop_position(self._session["move"])
+            return
+        gap = self._gap_s
+        jump = self._max_jump
+        min_seg = self._min_seg
+        today = self._today["move"]
+        session = self._session["move"]
+        with self._lock:
+            moved = metrics.apply_move(today, pos, mono, wall, gap, jump, min_seg)
+            metrics.apply_move(session, pos, mono, wall, gap, jump, min_seg)
+        if moved:
+            self._dirty = True
+
+    def _scan_click(self, wall, mono):
+        """点击分支：5 次 GetAsyncKeyState + 纯比较。异常由 scan_once 捕获。"""
+        read = self._read_key
+        states = [bool(read(vk) & 0x8000) for vk in metrics.MOUSE_VKS]
+        prev = self._click_prev
+        edges = metrics.rising_edges(prev, states)
+        if edges:
+            window = self._window()
+            today = self._today["click"]
+            session = self._session["click"]
+            with self._lock:
+                metrics.apply_clicks(today, edges, mono, wall, window)
+                metrics.apply_clicks(session, edges, mono, wall, window)
+            self._dirty = True
+        self._click_prev = states
+
+    def _recover(self, branch):
+        """该分支本帧成功：把 error 状态收回基线，并清掉异常文字。
+
+        降级原因（degraded）单独存放，不因一次成功就消失——它是配置导致的持续状态。
+        """
+        if branch == "move":
+            if self._move_state == "error":
+                self._move_state = self._move_base
+            if self._move_fails == 0:
+                self._move_error = None
+        else:
+            if self._click_state == "error":
+                self._click_state = self._click_base
+            if self._click_fails == 0:
+                self._click_error = None
+
+    def _window(self):
+        """双击窗口（秒）。0 配置 -> 跟随系统，只在第一次需要时解析并缓存。"""
+        if self._window_s is None:
+            if self._cfg_window_ms > 0:
+                self._window_s = max(0.0, self._cfg_window_ms / 1000.0)
+            else:
+                try:
+                    ms = int(self._dbl_time_fn())
+                except Exception:
+                    ms = 0
+                self._window_s = (ms if ms > 0 else DEFAULT_WINDOW_MS) / 1000.0
+        return self._window_s
+
+    # -- 跨天 ------------------------------------------------------------
+    def on_rollover(self, date):
+        """跨天结算：先把旧一天的最终值落盘，再清零今日（session 保留）。"""
+        moment = date if isinstance(date, datetime) else datetime.combine(date, datetime.min.time())
+        with self._lock:
+            self._finalize_locked()               # 在途段仍归旧的一天
+            self._flush_state(force=True)
+            self._flush_table(force=True)
+            self._day = moment.strftime("%Y-%m-%d")
+            self._day_key = (moment.year, moment.month, moment.day)
+            metrics.reset_move(self._today["move"])
+            metrics.reset_click(self._today["click"])
+            self._dirty = False
+        # 新的一天从空开始：不写任何行，等首次动作（§8 空日不写）
+
+    def _finalize_locked(self):
+        metrics.finalize_segment(self._today["move"], self._min_seg)
+        metrics.finalize_segment(self._session["move"], self._min_seg)
+
+    # -- 落盘（分级，§8）------------------------------------------------
+    def _has_activity(self):
+        move = self._today["move"] if self._move_on else None
+        click = self._today["click"] if self._click_on else None
+        return metrics.has_activity(move, click)
+
+    def _flush_state(self, force=False):
+        """只写 state.json：~800 B，不随历史增长。空日不写。"""
+        if not self._has_activity():
+            return None
+        with self._lock:
+            store.save_state(self.storage, self._day, self._today, self._session,
+                             self._boot_ts_value(), self._now())
+            self._fatal = None
+        return store.state_path(self.storage)
+
+    def _flush_table(self, force=False):
+        """写 daily.csv：整表重写，10 min 一次；无新增动作时不重写。"""
+        if not self._has_activity():
+            return None
+        if not force and not self._dirty:
+            return None
+        with self._lock:
+            row = store.build_row(self._day, self._today["move"], self._today["click"],
+                                  self._mm_per_px, self._dpi, self._pointer_scale,
+                                  self._hand_mode, self._move_on, self._click_on)
+            store.upsert_daily(self.storage, row)
+            self._dirty = False
+            self._fatal = None
+        return row
+
+    def _after_frame(self, mono):
+        """定时落盘调度。热路径只到第一行的两次浮点比较。"""
+        if mono < self._next_state and mono < self._next_table:
+            return
+        if mono >= self._next_state:
+            self._next_state = mono + self._state_interval
+            try:
+                self._flush_state()
+            except Exception as exc:
+                self._fail(exc)
+        if mono >= self._next_table:
+            self._next_table = mono + self._table_interval
+            try:
+                self._flush_table()
+            except Exception as exc:
+                self._fail(exc)
+
+    # -- 展示 ------------------------------------------------------------
+    def snapshot(self):
+        """§6 结构：架构 §6.2 四字段 + 嵌套 today/session + 四项首末次时间。"""
+        with self._lock:
+            move_on = self._move_on
+            click_on = self._click_on
+            today = {
+                "move": self._move_view(self._today["move"]) if move_on else None,
+                "click": metrics.click_view(self._today["click"]) if click_on else None,
+            }
+            session = {
+                "move": self._move_view(self._session["move"]) if move_on else None,
+                "click": metrics.click_view(self._session["click"]) if click_on else None,
+            }
+            state, error = self._aggregate()
+            return {
+                "today": today,
+                "session": session,
+                "first_move": metrics.hms(self._today["move"]["first_move"]) if move_on else None,
+                "last_move": metrics.hms(self._today["move"]["last_move"]) if move_on else None,
+                "first_click": metrics.hms(self._today["click"]["first_click"]) if click_on else None,
+                "last_click": metrics.hms(self._today["click"]["last_click"]) if click_on else None,
+                "mode": "poll",
+                "effective_mode": "poll",
+                "state": state,
+                "error": error,
+                "move_state": self._move_state,
+                "click_state": self._click_state,
+            }
+
+    def _move_view(self, move):
+        return metrics.move_view(move, self._mm_per_px, self._dpi,
+                                 self._pointer_scale, self._hand_mode)
+
+    def _aggregate(self):
+        """聚合状态：任一 error -> error；任一 degraded -> degraded；否则 ok（§7）。"""
+        if not self.cfg.get("enabled", True):
+            return "disabled", None
+        if not self._move_on and not self._click_on:
+            return "disabled", None
+        states = []
+        if self._move_on:
+            states.append(self._move_state)
+        if self._click_on:
+            states.append(self._click_state)
+        if self._fatal:
+            return "error", self._fatal
+        if "error" in states:
+            state = "error"
+        elif "degraded" in states:
+            state = "degraded"
+        else:
+            state = "ok"
+        parts = []
+        if self._move_on:
+            reason = self._move_error or self._move_degrade
+            if reason:
+                parts.append(str(reason))
+        if self._click_on:
+            reason = self._click_error or self._click_degrade
+            if reason:
+                parts.append(str(reason))
+        return state, ("；".join(parts) if parts else None)
+
+    def _aggregate_state(self):
+        return self._aggregate()[0]
+
+    # -- 内部 ------------------------------------------------------------
+    def _restore(self):
+        """从 state.json 恢复累计。**幂等**：pause/resume 不得重复累加。
+
+        先清零再按继承规则回填（与 keyboard/mouse_click 同法），语义等价于
+        "以 state.json 为准"。
+        """
+        with self._lock:
+            metrics.reset_move(self._today["move"])
+            metrics.reset_click(self._today["click"])
+            metrics.reset_move(self._session["move"])
+            metrics.reset_click(self._session["click"])
+            self._dirty = False
+
+        state = store.load_state(self.storage)
+        now = self._now()
+        self._day = now.strftime("%Y-%m-%d")
+        self._day_key = (now.year, now.month, now.day)
+        if not state:
+            return
+        inherit_today, inherit_session = store.inherit_rule(
+            state, self._day, self._boot_ts_value())
+        if inherit_today:
+            move, click = store.restore_pair(state.get("today"), now)
+            metrics.merge_move(self._today["move"], move)
+            metrics.merge_click(self._today["click"], click)
+        if inherit_session:
+            move, click = store.restore_pair(state.get("session"), now)
+            metrics.merge_move(self._session["move"], move)
+            metrics.merge_click(self._session["click"], click)
+
+    def _degrade_if_needed(self):
+        """high_precision 但 Raw Input 未落地：降级为估算，显式标记，不崩不停（§3.4）。"""
+        if not self.cfg.get("high_precision", False):
+            return
+        if self._raw_input_available():
+            return
+        self._move_base = "degraded"
+        if self._move_on and self._move_state != "error":
+            self._move_state = "degraded"
+        self._move_degrade = RAWINPUT_DEFERRED
+        self._hand_mode = metrics.HAND_MODE_ESTIMATE
+
+    def _raw_input_available(self):
+        ctx = self.platform_ctx
+        provider = getattr(ctx, "rawinput", None) if ctx is not None else None
+        if isinstance(ctx, dict):
+            provider = ctx.get("rawinput")
+        return provider is not None and callable(getattr(provider, "take", None))
+
+    def _boot_ts_value(self):
+        if self._boot_ts is None:
+            try:
+                self._boot_ts = float(self._boot_ts_fn())
+            except Exception:
+                self._boot_ts = float(self._now().timestamp())
+        return self._boot_ts
+
+    def _system_boot_ts(self):
+        now = self._now()
+        try:
+            tick = int(win32.get_tick_count64()) if win32 else 0
+        except Exception:
+            tick = 0
+        return now.timestamp() - tick / 1000.0
+
+    def _resolve_screen(self, screen):
+        if screen is not None:
+            return screen
+        ctx = self.platform_ctx
+        provided = getattr(ctx, "screen", None) if ctx is not None else None
+        if isinstance(ctx, dict):
+            provided = ctx.get("screen")
+        if provided is not None:
+            return provided
+        try:
+            from platform_win.screen import probe
+            return probe()
+        except Exception:
+            return None
+
+    def _make_storage(self, data_dir):
+        if _CoreStorage is None:
+            raise RuntimeError("core.storage 不可用：请显式注入 storage")
+        return _CoreStorage(data_dir)
+
+    def _fail(self, exc):
+        """模块级失败出口（落盘/线程兜底）：状态置 error，原因可读。"""
+        self._fatal = str(exc)
+
+    def _subscribe(self):
+        if self.bus is None:
+            return
+        try:
+            self.bus.subscribe("day.rollover", self._on_rollover_event)
+            self._subscribed["day.rollover"] = self._on_rollover_event
+        except Exception:
+            pass                          # 跨天事件可选：模块自带兜底自检
+
+    def _unsubscribe(self):
+        if self.bus is None:
+            return
+        for topic, handler in list(self._subscribed.items()):
+            try:
+                self.bus.unsubscribe(topic, handler)
+            except Exception:
+                pass
+            self._subscribed.pop(topic, None)
+
+    def _on_rollover_event(self, date):
+        self.on_rollover(date)
+
+    def _clock_now(self):
+        clock = self.clock
+        if clock is not None:
+            fn = getattr(clock, "now", None)
+            if callable(fn):
+                value = fn()
+                if isinstance(value, datetime):
+                    return value
+        return datetime.now()
+
+    def _clock_mono(self):
+        clock = self.clock
+        if clock is not None:
+            fn = getattr(clock, "monotonic", None)
+            if callable(fn):
+                return float(fn())
+        return time.monotonic()
+
+
+def _no_cursor():
+    return None
+
+
+def _no_key(_vk):
+    return 0
+
+
+def _default_dbl_ms():
+    return DEFAULT_WINDOW_MS
