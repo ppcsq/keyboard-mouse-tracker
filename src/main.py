@@ -622,12 +622,36 @@ def main(argv=None):
         release_single_instance(handle)
 
 
+def _enable_faulthandler():
+    """原生崩溃（访问违例、GDI 句柄耗尽、DLL 卸载）不走 excepthook。
+
+    只有 faulthandler 能在进程被内核干掉前把各线程栈写出来，否则又是"什么都没发生"。
+    返回的文件对象必须一直持有，被 GC 回收就等于关掉了。
+    """
+    import faulthandler
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        handle = open(os.path.join(LOG_DIR, "crash.log"), "a",
+                      encoding="utf-8", buffering=1)
+    except OSError:
+        return None
+    try:
+        faulthandler.enable(file=handle, all_threads=True)
+    except (AttributeError, ValueError):
+        return handle
+    return handle
+
+
+_CRASH_HANDLE = None
+
+
 def _run():
     """pythonw 没有控制台，未捕获异常会让进程静默消失、日志里一个字都没有。
 
-    所以入口必须自己兜住：主线程异常、子线程异常、以及 SystemExit 之外的
-    一切，全部落到 logs/app.log，下次排查才有据可查。
+    所以入口必须自己兜住：主线程异常、子线程异常、原生崩溃，全部落盘。
     """
+    global _CRASH_HANDLE
+    _CRASH_HANDLE = _enable_faulthandler()
     logger = setup_logging("info", LOG_DIR)
 
     def on_uncaught(exc_type, exc, tb):

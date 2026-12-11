@@ -194,6 +194,8 @@ class TrayApp:
         self.refresh()
 
     def _on_quit(self, icon=None, item=None):
+        if self._logger is not None:
+            self._logger.info("托盘：点了退出")
         fn = self._actions.get("quit")
         if fn:
             try:
