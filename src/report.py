@@ -664,7 +664,8 @@ svg{display:block}
 .kb text{pointer-events:none}
 .cap{font-size:15px}
 .cap-off{font-size:12px}
-.sub{font-size:16px;font-weight:500;margin:30px 0 16px}
+/* 键盘图紧接柱状图，两者之间只靠这一处间距；原来由 h2 的 margin 提供 */
+.kb{display:block;margin-top:32px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
@@ -709,7 +710,7 @@ def render_html(day):
         "<div class=\"inner\">"
         "<h1>%s</h1>"
         "%s"
-        "<h2 class=\"sub\">键盘键位热力图</h2>%s"
+        "%s"
         "</div></div></body></html>\n"
         % (_esc(day["date"]), _CSS % light, _CSS % dark,
            _SWITCH_CSS % (_theme_vars(THEME_LIGHT), _theme_vars(THEME_DARK),
