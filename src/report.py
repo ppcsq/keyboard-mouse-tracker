@@ -640,7 +640,8 @@ body{margin:0;background:var(--bg)}
 .wrap{background:var(--bg);color:var(--fg);min-height:100vh;padding:28px 24px 36px;
 font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 .inner{max-width:1560px;margin:0 auto}
-h1{font-size:24px;font-weight:500;margin:0 0 26px}
+/* 标题居中、并与图表拉开：26px 时首面标题几乎贴着日期，两层文字黏在一起 */
+h1{font-size:24px;font-weight:500;text-align:center;margin:0 0 46px}
 /* 主题开关：radio + 兄弟选择器，零 JS。input 必须是 .wrap 的前置兄弟，
    否则 #th-dark:checked ~ .wrap 选不中，切换会静默失效 */
 .th{position:absolute;width:0;height:0;opacity:0;pointer-events:none}
