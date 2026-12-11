@@ -151,6 +151,27 @@ class ReportTests(unittest.TestCase):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
         self.assertTrue(os.path.isfile(path))
 
+    def test_主题切换是纯CSS(self):
+        """浅/深两档靠 radio + 兄弟选择器，不得引入 <script>。"""
+        self._full()
+        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
+        self.assertNotIn("<script", html)
+        self.assertIn('type="radio"', html)
+        self.assertIn("#th-light:checked ~ .wrap{", html)
+        self.assertIn("#th-dark:checked ~ .wrap{", html)
+
+    def test_主题开关必须是wrap的前置兄弟(self):
+        """radio 一旦被挪进 .wrap 内部，兄弟选择器选不中，切换会静默失效。
+
+        这类失效在页面上完全看不出来（点了没反应，控制台也不报错），只能靠结构断言。
+        """
+        self._full()
+        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
+        self.assertLess(html.index('id="th-light"'), html.index('class="wrap"'))
+        self.assertLess(html.index('id="th-dark"'), html.index('class="wrap"'))
+        # 两个 radio 与 .wrap 之间不能闭合 body
+        self.assertNotIn("</body>", html[:html.index('class="wrap"')])
+
 
 class KeyboardTests(unittest.TestCase):
     """键位热力图：布局表的自洽性 + 数据与布局的对应关系。

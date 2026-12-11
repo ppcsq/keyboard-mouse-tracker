@@ -611,14 +611,30 @@ def build_keyboard_svg(keys):
 # --------------------------------------------------------------------------
 # HTML
 # --------------------------------------------------------------------------
+_SW_ACTIVE = "color:var(--fg);border-color:var(--muted);background:var(--card)"
+
 _CSS = """
 :root{--bg:%(bg)s;--fg:%(fg)s;--muted:%(muted)s;--border:%(border)s;--card:%(card)s;
 --s1:%(s1)s;--s2:%(s2)s;--s6:%(s6)s}
 *{box-sizing:border-box}
-body{margin:0;padding:28px 24px 36px;background:var(--bg);color:var(--fg);
+body{margin:0;background:var(--bg)}
+/* 背景与内边距放在 .wrap：手动切主题时改的是 .wrap 上的变量，
+   页面底色必须跟着 .wrap 走，否则强制深色时四周会露出 body 的浅色 */
+.wrap{background:var(--bg);color:var(--fg);min-height:100vh;padding:28px 24px 36px;
 font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
-.wrap{max-width:1560px;margin:0 auto}
+.inner{max-width:1560px;margin:0 auto}
 h1{font-size:16px;font-weight:500;margin:0 0 22px}
+/* 主题开关：radio + 兄弟选择器，零 JS。input 必须是 .wrap 的前置兄弟，
+   否则 #th-dark:checked ~ .wrap 选不中，切换会静默失效 */
+.th{position:absolute;width:0;height:0;opacity:0;pointer-events:none}
+.sw{display:flex;gap:6px;justify-content:flex-end;margin:0 0 12px}
+.sw label{font-size:13px;line-height:1.7;padding:1px 12px;border-radius:999px;
+border:1px solid var(--border);color:var(--muted);cursor:pointer;
+user-select:none;-webkit-user-select:none}
+.sw label:hover{color:var(--fg);border-color:var(--muted)}
+/* 未手动选择时，按系统偏好点亮对应那颗 */
+@media (prefers-color-scheme: light){ body:not(:has(.th:checked)) .sw label[for="th-light"]{%(active)s} }
+@media (prefers-color-scheme: dark){ body:not(:has(.th:checked)) .sw label[for="th-dark"]{%(active)s} }
 svg{display:block}
 .pt{font-size:17px;font-weight:500}
 .ax{font-size:15px}
@@ -631,8 +647,29 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:
 """
 
 
+def _theme_vars(theme):
+    """把一套主题压成 CSS 变量声明（供手动切换用）。"""
+    keys = ("bg", "fg", "muted", "border", "card", "s1", "s2", "s6")
+    return ";".join("--%s:%s" % (k, theme[k]) for k in keys)
+
+
+_SWITCH_CSS = """
+#th-light:checked ~ .wrap{%s}
+#th-dark:checked ~ .wrap{%s}
+#th-light:checked ~ .wrap .sw label[for="th-light"],
+#th-dark:checked ~ .wrap .sw label[for="th-dark"]{%s}
+"""
+
+
 def render_html(day):
-    """日期 + 图。日总量在图的面板标题里。规则、说明、隐私声明都不进日报。"""
+    """日期 + 图 + 主题开关。日总量在图的面板标题里，规则与隐私声明不进日报。
+
+    主题切换是纯 CSS：`<input type=radio>` 与 `.wrap` 为兄弟节点，靠
+    `#th-dark:checked ~ .wrap` 换掉整套变量。没有 JS，所以**选择不持久化**——
+    重新生成或刷新后回到跟随系统。
+    """
+    light = dict(THEME_LIGHT, active=_SW_ACTIVE)
+    dark = dict(THEME_DARK, active=_SW_ACTIVE)
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -640,12 +677,21 @@ def render_html(day):
         "<title>%s</title>"
         "<style>%s</style>"
         "<style media=\"(prefers-color-scheme: dark)\">%s</style>"
-        "</head><body><div class=\"wrap\">"
+        "<style>%s</style>"
+        "</head><body>"
+        "<input class=\"th\" type=\"radio\" name=\"th\" id=\"th-light\">"
+        "<input class=\"th\" type=\"radio\" name=\"th\" id=\"th-dark\">"
+        "<div class=\"wrap\">"
+        "<div class=\"sw\"><label for=\"th-light\">浅色</label>"
+        "<label for=\"th-dark\">深色</label></div>"
+        "<div class=\"inner\">"
         "<h1>%s</h1>"
         "%s"
         "<h2 class=\"sub\">键盘键位</h2>%s"
-        "</div></body></html>\n"
-        % (_esc(day["date"]), _CSS % THEME_LIGHT, _CSS % THEME_DARK,
+        "</div></div></body></html>\n"
+        % (_esc(day["date"]), _CSS % light, _CSS % dark,
+           _SWITCH_CSS % (_theme_vars(THEME_LIGHT), _theme_vars(THEME_DARK),
+                          _SW_ACTIVE),
            _esc(day["date"]), build_chart_svg(day),
            build_keyboard_svg(day["keyboard"]["keys"]))
     )
