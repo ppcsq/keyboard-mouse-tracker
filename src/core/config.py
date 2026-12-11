@@ -29,6 +29,11 @@ GLOBAL_DEFAULTS = {
 # 保留键：不属于任何模块，也不允许模块写入
 RESERVED_TOP = ("schema_version", "global")
 
+# 全局开关键：唯一来源是 global 段，模块段落里**不落盘**（CR-004 §4.4）。
+# 模块 default_config() 仍保留这两项作独立运行/测试的兜底，但写回文件时剔除，
+# 避免 config.json 里出现两个同名开关、用户改了却不生效。
+GLOBAL_OVERRIDE_KEYS = ("bucket_enabled", "bucket_minutes")
+
 
 class Config:
     """一个 config.json 的只读视图 + 受控写回。"""
@@ -126,6 +131,11 @@ class Config:
         for key, value in (defaults or {}).items():
             if key not in current:
                 current[key] = value
+                missing = True
+        # 全局开关只由 global 段持有，模块段落里的同名键一律剔除（见 GLOBAL_OVERRIDE_KEYS）
+        for key in GLOBAL_OVERRIDE_KEYS:
+            if key in current:
+                current.pop(key)
                 missing = True
         # 保留用户写入的未知键，只补缺失项
         self._data[name] = current

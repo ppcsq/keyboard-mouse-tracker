@@ -59,6 +59,19 @@ class ConfigTests(unittest.TestCase):
             on_disk = json.load(fh)
         self.assertEqual(on_disk["keyboard"]["poll_hz"], 30)
         self.assertEqual(on_disk["keyboard"]["mine"], "keep")
+
+    def test_全局开关不落进模块段落(self):
+        """CR-004 §4.4：bucket_* 唯一来源是 global，模块段落里不得出现。"""
+        cfg = Config.load(self.path, LOGGER)
+        section = cfg.register_module("mouse", {"enabled": True,
+                                               "bucket_enabled": False,
+                                               "bucket_minutes": 15})
+        self.assertFalse(section["bucket_enabled"], "默认值仍可读")
+        cfg.save()
+        with open(self.path, "r", encoding="utf-8") as fh:
+            on_disk = json.load(fh)
+        self.assertNotIn("bucket_enabled", on_disk["mouse"])
+        self.assertNotIn("bucket_minutes", on_disk["mouse"])
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
     def test_损坏配置被隔离且不阻断启动(self):
