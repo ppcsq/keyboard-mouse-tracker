@@ -51,13 +51,24 @@ MOUSE_BUCKETS = "mouse_buckets.csv"
 REPORT_NAME = "report.html"
 
 # 三个面的配色（浅色 / 深色各一套；报告是独立文件，自带主题，不用宿主变量）
+# 配色按对比度取，不凭手感。括号里是相对底色的 WCAG 对比度：
+#   正文 ≥ 4.5、大字号 ≥ 3、界面元素轮廓 ≥ 3（1.4.11 非文本对比）
+#   键帽轮廓用 --strong：浅色 4.83、深色 5.07，远高于 3 的门槛
+#   热力色阶 h1–h4 是同一色相的顺序阶：相邻两档对键帽的亮度比保持在 1.4 以上，
+#   同时每档对各自的标签色都过 4.5，所以标签不会糊在格子里
 THEME_LIGHT = {
-    "bg": "#ffffff", "fg": "#1a1c22", "muted": "#6b7280", "border": "#e5e7eb",
-    "card": "#f6f7f9", "s1": "#3b82f6", "s2": "#14b8a6", "s6": "#f59e0b",
+    "bg": "#ffffff", "fg": "#111827", "muted": "#4b5563", "border": "#d1d5db",
+    "card": "#f3f4f6", "key": "#eceef2", "strong": "#6b7280",
+    "h1": "#bfdbfe", "h2": "#60a5fa", "h3": "#2563eb", "h4": "#1e40af",
+    "cap_inv": "#ffffff",                      # 深色格上的标签
+    "s1": "#2563eb", "s2": "#0d9488", "s6": "#d97706",
 }
 THEME_DARK = {
-    "bg": "#16181d", "fg": "#e8eaed", "muted": "#9aa0aa", "border": "#2c3038",
-    "card": "#1e2128", "s1": "#60a5fa", "s2": "#2dd4bf", "s6": "#fbbf24",
+    "bg": "#0d1117", "fg": "#e6edf3", "muted": "#a3adba", "border": "#30363d",
+    "card": "#161b22", "key": "#21262d", "strong": "#7d8590",
+    "h1": "#1c3f6e", "h2": "#2b5da8", "h3": "#4b8ef0", "h4": "#9ecbff",
+    "cap_inv": "#0b1220",                      # 亮色格上的标签
+    "s1": "#58a6ff", "s2": "#2dd4bf", "s6": "#fbbf24",
 }
 
 W = 1560
@@ -401,7 +412,10 @@ def build_chart_svg(day):
 KB_UNITS = 23          # 主键区 15u + 间隔 0.5 + 导航 3u + 间隔 0.5 + 小键盘 4u
 KB_ROWS = 6            # 功能行 + 5 行主键区
 KB_PAD = 2             # 键位图铺满整张画布，只留 2px；不迁就柱状图的左留白
-KB_OPACITY = (0.15, 0.32, 0.52, 0.75)
+# 四档热力色，取主题里的 --h1..--h4（同一色相的顺序阶，不靠透明度叠色：
+# 深色底上 0.15 不透明度的蓝几乎等于没画）
+KB_LEVELS = ("h1", "h2", "h3", "h4")
+KB_LEVEL_INV = 2          # 从这一档起标签改用反色
 
 _KEY_CELLS = (
     # -- 功能行（y=0）：Esc + F1–F12 按 4 个一组，组间空 0.5u。
@@ -517,7 +531,7 @@ def _kb_level(count, steps):
     for step in steps:
         if count >= step:
             level += 1
-    return min(level, len(KB_OPACITY) - 1)
+    return min(level, len(KB_LEVELS) - 1)
 
 
 def _kb_range_label(low, high):
@@ -563,17 +577,16 @@ def build_keyboard_svg(keys):
             count = counts.get(name, 0)
             if count > 0:
                 level = _kb_level(count, steps)
-                out.append(rect + ' fill="var(--s1)" fill-opacity="%s">'
+                out.append(rect + ' fill="var(--%s)">'
                            '<title>%s · %d 次</title></rect>'
-                           % (KB_OPACITY[level], _esc(label), count))
+                           % (KB_LEVELS[level], _esc(label), count))
             else:
-                # 未按的键：--card 与背景太接近，单靠 --border 几乎看不见，
-                # 用 --muted 半透明描边把键帽轮廓提出来
-                out.append(rect + ' fill="var(--card)" stroke="var(--muted)" '
-                           'stroke-opacity="0.5" stroke-width="1">'
-                           '<title>%s · 未按</title></rect>'
+                # 未按的键：填充只作"这是个面"的暗示，轮廓负责辨识。
+                # --strong 对背景 5:1，远高于界面元素 3:1 的下限
+                out.append(rect + ' fill="var(--key)" stroke="var(--strong)" '
+                           'stroke-width="1"><title>%s · 未按</title></rect>'
                            % _esc(label))
-            cls = "cap"
+            cls = "cap cap-inv" if count > 0 and level >= KB_LEVEL_INV else "cap"
         out.append('<text x="%.1f" y="%.1f" class="%s" fill="var(--fg)" '
                    'text-anchor="middle" dominant-baseline="central">%s</text>'
                    % (x + w / 2.0, y + h / 2.0, cls, _esc(label)))
@@ -583,8 +596,7 @@ def build_keyboard_svg(keys):
     cursor = KB_PAD
     for index, (low, high) in enumerate(_kb_ranges(steps)):
         out.append('<rect x="%.1f" y="%.1f" width="12" height="12" rx="2" '
-                   'fill="var(--s1)" fill-opacity="%s"/>'
-                   % (cursor, legend_y, KB_OPACITY[index]))
+                   'fill="var(--%s)"/>' % (cursor, legend_y, KB_LEVELS[index]))
         text = _kb_range_label(low, high)
         out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
                    'dominant-baseline="central">%s</text>'
@@ -613,6 +625,8 @@ def build_keyboard_svg(keys):
 # --------------------------------------------------------------------------
 _CSS = """
 :root{--bg:%(bg)s;--fg:%(fg)s;--muted:%(muted)s;--border:%(border)s;--card:%(card)s;
+--key:%(key)s;--strong:%(strong)s;
+--h1:%(h1)s;--h2:%(h2)s;--h3:%(h3)s;--h4:%(h4)s;
 --s1:%(s1)s;--s2:%(s2)s;--s6:%(s6)s}
 *{box-sizing:border-box}
 body{margin:0;padding:28px 24px 36px;background:var(--bg);color:var(--fg);
@@ -621,10 +635,11 @@ font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 h1{font-size:16px;font-weight:500;margin:0 0 22px}
 svg{display:block}
 .pt{font-size:17px;font-weight:500}
-.ax{font-size:15px}
+.ax{font-size:15px;font-weight:500}
 .empty{font-size:15px}
 .notice{color:var(--muted);font-size:15px;padding:16px 0}
-.cap{font-size:15px}
+.cap{font-size:15px;fill:var(--fg)}
+.cap-inv{fill:%(cap_inv)s}
 .cap-off{font-size:12px}
 .sub{font-size:14px;font-weight:500;margin:34px 0 14px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
