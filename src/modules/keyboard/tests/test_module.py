@@ -140,9 +140,11 @@ class ModuleTests(unittest.TestCase):
         expected = {"press_total", *metrics.CATEGORIES, "active_min", "peak_kpm"}
         self.assertEqual(set(snap["today"]), expected)
         self.assertEqual(set(snap["session"]), expected)
-        for field in ("first_key", "last_key", "mode", "state", "error"):
+        # 架构 §6.2：mode / effective_mode / state / error 四字段齐全
+        for field in ("first_key", "last_key", "mode", "effective_mode", "state", "error"):
             self.assertIn(field, snap)
         self.assertRegex(snap["first_key"], r"^\d{2}:\d{2}:\d{2}$")
+        self.assertEqual(snap["effective_mode"], "poll")
 
     def test_snapshot_derives_from_key_counts(self):
         """派生一致性：snapshot 的总数与类别必须等于 key_counts 现算结果。"""
@@ -159,7 +161,7 @@ class ModuleTests(unittest.TestCase):
         emitted = []
         poller = kb_module.Poller(lambda vk, ts: emitted.append(vk), hz=50,
                                   watched=[0x41], read_fn=self.kbd.read)
-        prev = {0x41: False}
+        prev = [False]
         for _ in range(20):
             self.kbd.press(0x41)
             prev = poller.scan_once(prev)
@@ -246,11 +248,17 @@ class ModuleTests(unittest.TestCase):
             self.assertTrue(snap["error"])
             self.assertIn("漏检", snap["error"])
             self.assertIn("注入", snap["error"])
-            # 2. 仍在工作（回退 poll，不能停采）
+            # 2. 仍在工作（回退 poll，不能停采）—— 断言必须落在"真的在计数"上
             self.assertIsNotNone(mod._poller, "degraded 也必须继续采集")
             self.assertEqual(bus.count("key.press"), 0, "无 HookHost 时不应假装订阅成功")
-            # 3. mode 保留用户配置值，不得篡改为 poll
+            before = mod.snapshot()["today"]["press_total"]
+            self.kbd.press(0x41)
+            mod._poller.scan_once([False] * len(mod._poller._watched))
+            self.assertGreater(mod.snapshot()["today"]["press_total"], before,
+                               "降级后必须真的在采样计数，不是只留了个线程对象")
+            # 3. mode 保留用户配置值，不得篡改为 poll；effective_mode 才是生效值
             self.assertEqual(snap["mode"], "hook")
+            self.assertEqual(snap["effective_mode"], "poll")
         finally:
             mod.stop()
 
@@ -272,6 +280,7 @@ class ModuleTests(unittest.TestCase):
         try:
             mod._press(0x41, ts=0.0)
             self.assertEqual(mod.snapshot()["state"], "disabled")
+            self.assertEqual(mod.snapshot()["effective_mode"], "none", "没采就没有生效模式")
             self.assertEqual(mod.snapshot()["today"]["press_total"], 0)
         finally:
             mod.stop()
@@ -281,7 +290,7 @@ class ModuleTests(unittest.TestCase):
         self.mod._press(0x41, ts=0.0)
         self.mod._press(0x41, ts=10.0)
         self.mod._press(0x20, ts=20.0)
-        self.mod.save_tables(force=True); self.mod.save_state_only(force=True)
+        self.mod.save_tables(force=True); self.mod.save_state_only()
 
         keys = store.keys_of_date(store.keys_path(self.dir), "2026-12-10")
         self.assertEqual(keys, {"A": 2, "Space": 1})
@@ -295,14 +304,15 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(state["today"]["key_counts"], {"A": 2, "Space": 1})
 
     def test_empty_day_writes_nothing(self):
-        """当日未按键 → 两个文件都不写该日期（CR-001 §5）。"""
-        self.mod.save_tables(force=True); self.mod.save_state_only(force=True)
+        """当日未按键 → 三个文件都不写该日期（CR-001 §5、§6.3）。"""
+        self.mod.save_tables(force=True); self.mod.save_state_only()
         self.assertFalse(os.path.exists(store.keys_path(self.dir)), "不该生成 keys.csv")
         self.assertFalse(os.path.exists(store.daily_path(self.dir)), "不该生成 daily.csv")
+        self.assertFalse(os.path.exists(store.state_path(self.dir)), "不该生成 state.json")
 
     def test_no_disk_io_on_press_path(self):
         self.mod._press(0x41, ts=0.0)
-        self.mod.save_tables(force=True); self.mod.save_state_only(force=True)
+        self.mod.save_tables(force=True); self.mod.save_state_only()
         before = os.stat(store.keys_path(self.dir)).st_mtime_ns
         for _ in range(50):
             self.mod._press(0x41, ts=0.0)
@@ -342,6 +352,61 @@ class ModuleTests(unittest.TestCase):
         finally:
             mod.stop()
 
+    def test_default_flush_intervals(self):
+        """默认常量必须被守护：改成 30/30 也全绿的话，分级就形同虚设。"""
+        self.assertEqual(kb_module.DEFAULT_STATE_FLUSH_S, 30.0)
+        self.assertEqual(kb_module.DEFAULT_TABLES_FLUSH_S, 600.0)
+        self.assertEqual(kb_module.ROLLOVER_CHECK_S, 0.5)
+
+    def test_save_error_marks_error_and_recovers(self):
+        """落盘异常：置 error、线程不死；下一次成功必须回到基线（裁决 5）。"""
+
+        class Mono:
+            t = 1000.0
+
+            def __call__(self):
+                return self.t
+
+        mono = Mono()
+        mod = kb_module.KeyboardModule(cfg={}, bus=FakeBus(), clock=self.clock,
+                                       data_dir=self.dir, read_fn=self.kbd.read,
+                                       mono_fn=mono, state_flush_s=1, tables_flush_s=600,
+                                       platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
+        mod._start_poller = lambda: None        # 只测落盘路径，不启线程
+        mod.start()
+        try:
+            mod._press(0x41, ts=0.0)
+            original = store.save_state
+
+            def boom(*_args, **_kwargs):
+                raise RuntimeError("disk on fire")   # 非 OSError，曾被静默吞掉
+
+            store.save_state = boom
+            try:
+                mono.t += 2
+                mod._tick()
+            finally:
+                store.save_state = original
+            snap = mod.snapshot()
+            self.assertEqual(snap["state"], "error", "落盘失败必须暴露成 error")
+            self.assertIn("disk on fire", snap["error"])
+
+            mono.t += 2
+            mod._tick()
+            self.assertEqual(mod.snapshot()["state"], "ok", "瞬时故障后必须能自愈")
+            self.assertIsNone(mod.snapshot()["error"])
+        finally:
+            mod.stop()
+
+    def test_modifier_counted_once(self):
+        """一次左 Shift 只计 1：通用键 0x10 已移出白名单（CR-002 裁决 2）。"""
+        self.mod._press(0xA0, ts=0.0)
+        snap = self.mod.snapshot()["today"]
+        self.assertEqual(self.mod._today["key_counts"], {"LShift": 1})
+        self.assertEqual(snap["modifier"], 1)
+        self.assertEqual(snap["press_total"], 1)
+        self.assertNotIn("Shift", self.mod._today["key_counts"], "通用修饰键不得再计数")
+
     def test_unmapped_vk_touches_nothing(self):
         """未收录的 VK 不进表，也不得置 first/last/dirty（否则会写出空日行）。"""
         self.mod._press(0xFE, ts=0.0)
@@ -354,7 +419,7 @@ class ModuleTests(unittest.TestCase):
     # -- 跨天与继承 ------------------------------------------------------
     def test_rollover_resets_today_keeps_session(self):
         self.mod._press(0x41, ts=0.0)
-        self.mod.save_tables(force=True); self.mod.save_state_only(force=True)
+        self.mod.save_tables(force=True); self.mod.save_state_only()
 
         self.clock.dt += timedelta(days=1)
         self.mod.on_rollover(self.clock.now())
@@ -400,6 +465,40 @@ class ModuleTests(unittest.TestCase):
         finally:
             again.stop()
         self.mod = None
+
+    def test_resume_does_not_double_count(self):
+        """P0 回归：暂停→恢复不得把当日计数翻倍（CR-keyboard-002 裁决 1）。"""
+        for _ in range(10):
+            self.mod._press(0x41, ts=0.0)
+        self.mod.stop()
+        self.mod.start()
+        try:
+            snap = self.mod.snapshot()
+            self.assertEqual(snap["today"]["press_total"], 10, "恢复后当日仍是 10")
+            self.assertEqual(snap["session"]["press_total"], 10, "session 也不得翻倍")
+        finally:
+            self.mod.stop()
+
+    def test_cross_day_resume_resets_today(self):
+        """P0 回归：暂停跨零点后恢复，今日清零，昨日数据只留在昨日行。"""
+        self.clock.dt = datetime(2026, 12, 10, 23, 50, 0)
+        for _ in range(6):
+            self.mod._press(0x41, ts=0.0)
+        self.mod.stop()
+
+        self.clock.dt = datetime(2026, 12, 11, 0, 10, 0)
+        self.mod.start()
+        try:
+            snap = self.mod.snapshot()
+            self.assertEqual(snap["today"]["press_total"], 0, "跨日绝不继承昨日计数")
+            self.assertIsNone(snap["first_key"], "first_key 不得停在昨天")
+            self.assertIsNone(snap["last_key"])
+            self.assertEqual(store.keys_of_date(store.keys_path(self.dir), "2026-12-11"), {},
+                             "新的一天不得写出昨日键行")
+            self.assertEqual(store.keys_of_date(store.keys_path(self.dir), "2026-12-10"),
+                             {"A": 6}, "昨日行必须原样保留")
+        finally:
+            self.mod.stop()
 
 
 if __name__ == "__main__":

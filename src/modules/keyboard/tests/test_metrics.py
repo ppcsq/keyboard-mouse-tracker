@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 
 _MODULE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _MODULE_DIR not in sys.path:
@@ -32,15 +33,20 @@ class KeyNameTests(unittest.TestCase):
         self.assertEqual(metrics.key_name(0x20), "Space")
         self.assertIsNone(metrics.key_name(0xFE), "未收录的 VK 必须返回 None")
 
-    def test_watched_vks_is_114(self):
+    def test_watched_vks_is_111(self):
         vks = metrics.watched_vks()
-        self.assertEqual(len(vks), 114, "白名单应为 114 个 VK（§2.1、§3.4）")
+        self.assertEqual(len(vks), 111, "白名单应为 111 个 VK（CR-keyboard-002 裁决 2）")
         self.assertEqual(len(vks), len(set(vks)))
         self.assertNotIn(0xFE, vks)
         self.assertIn(0x5D, vks, "Menu 是真实按键，不得为凑数裁掉")
+        for vk in (0x10, 0x11, 0x12):
+            self.assertNotIn(vk, vks, "通用修饰键与左右专用键双计，必须移出白名单")
+            self.assertIsNone(metrics.key_name(vk), "通用修饰键不得再有键名")
+        for vk in (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5):
+            self.assertIn(vk, vks, "左右专用修饰键必须保留")
 
     def test_key_names_are_unique(self):
-        """113/114 个 VK 必须产生同样多的键名，否则两键次数会被合并。"""
+        """111 个 VK 必须产生同样多的键名，否则两键次数会被合并。"""
         vks = metrics.watched_vks()
         names = [metrics.key_name(vk) for vk in vks]
         self.assertNotIn(None, names, "白名单里的 VK 都必须有键名")
@@ -73,6 +79,24 @@ class CategoryTests(unittest.TestCase):
             name = metrics.key_name(vk)
             self.assertIsNotNone(name, "0x%02X 有白名单但无键名" % vk)
             self.assertIn(metrics.category_of(name), metrics.CATEGORIES)
+
+    def test_legacy_generic_modifier_names_still_classified(self):
+        """历史 CSV 里可能已有 Shift/Ctrl/Alt：停采但分类映射必须保留。"""
+        for name in ("Shift", "Ctrl", "Alt"):
+            self.assertEqual(metrics.category_of(name), "modifier",
+                             "%s 若掉进 other，旧数据会被静默改类" % name)
+
+
+class ModifierTests(unittest.TestCase):
+    """CR-keyboard-002 裁决 2：一次物理修饰键按下只许计一次。"""
+
+    def test_one_physical_shift_counts_once(self):
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0xA0, ts=0.0)          # 只注入左 Shift
+        totals = metrics.derived_totals(c["key_counts"])
+        self.assertEqual(c["key_counts"], {"LShift": 1})
+        self.assertEqual(totals["modifier"], 1)
+        self.assertEqual(totals["press_total"], 1)
 
 
 class CounterTests(unittest.TestCase):
@@ -115,7 +139,10 @@ class CounterTests(unittest.TestCase):
         q = metrics.new_kpm_queue()
         for i in range(5):
             metrics.apply_press(c, 0x41, ts=float(i) * 0.2, kpm_queue=q)
-        self.assertGreaterEqual(c["peak_kpm"], 5)
+        self.assertEqual(c["peak_kpm"], 5, "1 s 内 5 次按键 → 峰值恰为 5")
+        for i in range(3):                             # 稀疏按键：窗口内只有 1 次
+            metrics.apply_press(c, 0x41, ts=200.0 + i * 120.0, kpm_queue=q)
+        self.assertEqual(c["peak_kpm"], 5, "峰值只许升不许被稀疏按键改写")
 
     def test_kpm_window_slides(self):
         c = metrics.new_counters()
@@ -247,6 +274,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(set(payload["today"]), {"key_counts", "active_seconds", "peak_kpm"})
         self.assertEqual(payload["today"]["key_counts"], {"A": 1})
 
+    def test_saved_at_uses_injected_clock(self):
+        """saved_at 必须走注入时钟，否则落盘测试变成时间竞态（裁决 5）。"""
+        path = store.state_path(self.dir)
+        c = metrics.new_counters()
+        metrics.apply_press(c, 0x41, ts=0.0)
+        fixed = datetime(2026, 12, 10, 9, 30, 15)
+        store.save_state(path, metrics.counters_to_payload(c),
+                         metrics.counters_to_payload(c), "2026-12-10", None, None,
+                         now_fn=lambda: fixed)
+        self.assertEqual(store.load_state(path)["saved_at"], "2026-12-10 09:30:15")
+
     def test_inherit_rule(self):
         today = "2026-12-10"
         boot = store.boot_timestamp()
@@ -300,11 +338,16 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn("vk_code", headers)
 
     def test_json_payload_has_no_vk(self):
+        """payload 里只许有键名：键集固定且逐个不是 VK 数值。"""
         c = metrics.new_counters()
-        metrics.apply_press(c, 0x41, ts=0.0)
-        text = json.dumps(metrics.counters_to_payload(c))
-        self.assertNotIn("vk", text.lower())
-        self.assertNotIn("65", text)
+        for vk in (0x41, 0x30, 0x70, 0x60, 0x20, 0xA0):
+            metrics.apply_press(c, vk, ts=0.0)
+        payload = metrics.counters_to_payload(c)
+        self.assertEqual(set(payload["key_counts"]),
+                         {"A", "0", "F1", "Num0", "Space", "LShift"})
+        for key in payload["key_counts"]:
+            self.assertFalse(re.fullmatch(r"\d{2,3}", key), "键名不得是 VK 数值: %s" % key)
+        self.assertNotIn("vk", json.dumps(payload, ensure_ascii=False).lower())
 
 
 if __name__ == "__main__":

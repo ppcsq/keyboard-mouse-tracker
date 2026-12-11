@@ -24,8 +24,9 @@ KPM_WINDOW_S = 60.0
 _NAMED_VKS = {
     # 编辑 / 空白
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x20: "Space",
-    # 修饰键
-    0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt",
+    # 修饰键：只收左右专用键（0xA0-0xA5）
+    # 通用键 0x10/0x11/0x12 与专用键在 Windows 上同一帧同时置位，收进来会把
+    # 一次物理按下记成两次（CR-keyboard-002 裁决 2，白名单 114 → 111）
     0xA0: "LShift", 0xA1: "RShift", 0xA2: "LCtrl", 0xA3: "RCtrl", 0xA4: "LAlt", 0xA5: "RAlt",
     0x5B: "LWin", 0x5C: "RWin",
     # 导航
@@ -42,6 +43,8 @@ _NAMED_VKS = {
 
 _PUNCT_NAMES = {";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'", "OEM_8",
                 "Space", "Enter", "Tab", "Backspace", "Esc"}
+# 含已停采的通用键 Shift/Ctrl/Alt：历史 CSV 里可能已有这些键名，分类映射必须保留，
+# 否则旧数据会掉进 other（不迁移数据，只保证旧行仍可归类）
 _MODIFIER_NAMES = {"Shift", "Ctrl", "Alt", "LShift", "RShift", "LCtrl",
                    "RCtrl", "LAlt", "RAlt", "LWin", "RWin"}
 _NAV_NAMES = {"Left", "Right", "Up", "Down", "Home", "End", "PgUp", "PgDn",
@@ -85,13 +88,14 @@ def category_of(key):
 
 
 def watched_vks():
-    """轮询白名单：显式 114 个，不退化成 0-255 全扫（§5.1、§3.4）。
+    """轮询白名单：显式 111 个，不退化成 0-255 全扫（§5.1、§3.4）。
 
     26 alpha + 10 digit + 10 numpad + 24 function + 17 标点/编辑
-    + 11 修饰 + 11 导航（含 Menu）+ 5 系统 + Menu 已在导航内 = 114
+    + 8 修饰（左右专用 + Win）+ 11 导航（含 Menu）+ 5 系统 = 111
 
     原则：数字跟随键集，不得为了凑数裁掉真实按键。键名必须两两唯一，
     否则两个 VK 会合并成一行（0xC0 与 0xDF 曾同时映射为 "`"）。
+    通用修饰键 0x10/0x11/0x12 已移除，见 `_NAMED_VKS` 注释。
     """
     vks = set(range(0x41, 0x5B)) | set(range(0x30, 0x3A)) | set(range(0x60, 0x6A)) | set(range(0x70, 0x88))
     vks |= set(_NAMED_VKS)
@@ -157,7 +161,11 @@ def merge_key_counts(base, extra):
 
 
 def rising_edges(prev_state, curr_state):
-    """轮询上升沿判定：上一帧未按下 -> 本帧按下。纯函数，可离线验证。"""
+    """轮询上升沿判定：上一帧未按下 -> 本帧按下。纯函数，可离线验证。
+
+    `Poller.scan_once` 为了热路径零分配把同样的判定内联了（数组下标比较），
+    本函数保留为等价的可读实现与离线基准，两者结果必须一致。
+    """
     return [vk for vk, down in curr_state.items() if down and not prev_state.get(vk, False)]
 
 

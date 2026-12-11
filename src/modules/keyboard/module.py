@@ -31,6 +31,7 @@ except ImportError:        # 作为独立文件被直接导入（测试场景）
 
 DEFAULT_STATE_FLUSH_S = 30.0     # §6.4: state.json 30 s
 DEFAULT_TABLES_FLUSH_S = 600.0   # §6.4: keys.csv / daily.csv 10 min + 跨天 + stop
+ROLLOVER_CHECK_S = 0.5           # 跨天检查门控（每帧 strftime 折合 0.09 个百分点）
 
 
 def _project_data_dir():
@@ -57,34 +58,58 @@ def _async_key_state_reader():
 class Poller(threading.Thread):
     """按固定频率采样 VK 状态，只在上升沿回调 emit(vk, ts)。"""
 
-    def __init__(self, emit, hz=50, watched=None, read_fn=None, stop_evt=None, on_tick=None):
+    def __init__(self, emit, hz=50, watched=None, read_fn=None, stop_evt=None,
+                 on_tick=None, on_error=None):
         super().__init__(name="poll_key", daemon=True)
         self._emit = emit
         self._read = read_fn or _async_key_state_reader()
-        self._watched = list(watched or metrics.watched_vks())
+        self._watched = tuple(watched or metrics.watched_vks())
         self._interval = 1.0 / max(1.0, float(hz))
         self._stop_evt = stop_evt or threading.Event()
         self._on_tick = on_tick
+        self._on_error = on_error
 
     def run(self):
-        prev = {vk: False for vk in self._watched}
+        """采样循环。任何异常都不得让线程退出（CR-keyboard-002 裁决 5）。
+
+        线程静默死亡比崩溃更糟：托盘会继续显示"正常"和最后一次的数值，
+        用户以为在统计，实际已停。异常交给 on_error 变成 state=error。
+        """
+        size = len(self._watched)
+        prev = [False] * size
+        cur = [False] * size
         while not self._stop_evt.is_set():
-            prev = self.scan_once(prev)
+            try:
+                self.scan_once(prev, cur)
+            except Exception as exc:           # noqa: BLE001 —— 线程兜底，必须最宽
+                if self._on_error is not None:
+                    self._on_error(exc)
+            prev, cur = cur, prev              # ping-pong：热路径无列表分配
             self._stop_evt.wait(self._interval)
 
-    def scan_once(self, prev):
+    def scan_once(self, prev, cur=None):
         """采样一帧，只在上升沿回调；返回本帧状态供下一帧比较。
 
+        `cur` 传入时原地覆写（热路径零分配），不传则新建列表（离线单帧调用）。
         `on_tick` 把定时落盘折叠进采样线程（架构 §4：存储不单独占线程）。
         抽成独立方法，便于离线验证"连续 20 帧同一键 → 只计 1 次"。
         """
-        current = {vk: bool(self._read(vk)) for vk in self._watched}
-        ts = time.perf_counter()
-        for vk in metrics.rising_edges(prev, current):
-            self._emit(vk, ts)
+        if cur is None:
+            cur = [False] * len(self._watched)
+        read = self._read
+        emit = self._emit
+        watched = self._watched
+        ts = None
+        for index in range(len(watched)):
+            down = read(watched[index])
+            cur[index] = down
+            if down and not prev[index]:
+                if ts is None:                 # 同帧多个上升沿共用一个时间戳
+                    ts = time.perf_counter()
+                emit(watched[index], ts)
         if self._on_tick is not None:
             self._on_tick()
-        return current
+        return cur
 
 
 # --------------------------------------------------------------------------
@@ -141,20 +166,47 @@ class KeyboardModule:
         self._dirty = False
         self._state = "ok"
         self._error = None
+        # 错误恢复基线：error 是临时态，下一帧/下一次落盘成功就回落到基线
+        self._base_state = "ok"
+        self._base_error = None
 
         self._poller = None
         self._timer = None
         self._stop_evt = threading.Event()
         self._next_state = 0.0
         self._next_tables = 0.0
+        self._next_rollover = 0.0
         self._started = False
+        # 从磁盘继承只在本进程首次 start 发生一次（CR-keyboard-002 裁决 1）
+        self._restored = False
 
     @property
     def mode(self):
         return self.cfg.get("mode", "poll")
 
+    @property
+    def effective_mode(self):
+        """实际生效的采集方式（架构 §6.2 强制字段）。
+
+        `mode` 永远是配置值；本字段是"真正在跑什么"：
+            disabled -> "none"（没采）
+            degraded -> "poll"（要 hook，没 HookHost，已回退）
+            其余     -> 与 mode 相同
+        """
+        if self._state == "disabled":
+            return "none"
+        if self._state == "degraded":
+            return "poll"
+        return self.mode
+
     # -- 生命周期 --------------------------------------------------------
     def start(self):
+        """幂等启动。
+
+        从磁盘继承**只在本进程首次 start** 发生一次：托盘"暂停/继续"是常规操作，
+        每次 start 都重新合并 state.json 会把当日计数翻倍（CR-keyboard-002 裁决 1）。
+        恢复时若已跨天，走 on_rollover 结算旧日、清零今日。
+        """
         if self._started:
             return
         self._started = True
@@ -162,7 +214,11 @@ class KeyboardModule:
             self._state = "disabled"
             return
         try:
-            self._restore()
+            if self._restored:
+                self.maybe_rollover()      # 同进程暂停后恢复：只补跨天，不碰磁盘继承
+            else:
+                self._restore()
+                self._restored = True
             self._stop_evt.clear()
             if self.mode == "hook":
                 self._start_hook()
@@ -170,27 +226,29 @@ class KeyboardModule:
                 self._start_poller()
             # 首启即落盘（有按键时才有内容，见 §6.1/§6.3 空日不写）
             self.save_tables(force=True)
-            self.save_state_only(force=True)
+            self.save_state_only()
             now = self._mono()
             self._next_state = now + self._state_interval
             self._next_tables = now + self._tables_interval
+            self._next_rollover = now + ROLLOVER_CHECK_S
         except Exception as exc:           # 采集失败不拖垮整个进程
-            self._state = "error"
-            self._error = str(exc)
+            self._mark_error(exc)
 
     def _start_poller(self):
         self._poller = Poller(self._press, hz=self.cfg.get("poll_hz", 50),
                               read_fn=self._read_fn, stop_evt=self._stop_evt,
-                              on_tick=self._tick)
+                              on_tick=self._tick, on_error=self._mark_error)
         self._poller.start()
 
     def _start_hook(self):
         """hook 模式：必须有 HookHost 提供 key.press，否则降级为 poll 并显式标记。"""
         if not self._hookhost_available():
             self._state = "degraded"
+            self._base_state = "degraded"
             self._error = ("hook 模式需要 platform/hookhost 提供键盘事件源，"
                            "当前未检测到；已回退 poll 模式（可能漏检 < 20 ms 的极短按键，"
                            "且无法过滤软件注入）")
+            self._base_error = self._error
             self._start_poller()
             return
 
@@ -235,10 +293,9 @@ class KeyboardModule:
             self._unsubscribe()
         try:
             self.save_tables(force=True)       # stop 必须落表（§6.4）
-            self.save_state_only(force=True)
+            self.save_state_only()
         except Exception as exc:
-            self._state = "error"
-            self._error = str(exc)
+            self._mark_error(exc)
         self._started = False
 
     # -- 事件入口 --------------------------------------------------------
@@ -264,7 +321,12 @@ class KeyboardModule:
             self._dirty = True
 
     def _on_key_event(self, event):
-        """hook 模式：订阅 key.press。自动重复用按键状态集合去除（§4.1）。"""
+        """hook 模式：订阅 key.press。自动重复用按键状态集合去除（§4.1）。
+
+        TODO(CR-keyboard-002 裁决 5)：`_down` 无超时清理。某键的 up 事件丢失时
+        该键会一直不计，直到跨天或重启。hook 模式至今未启用（HookHost 未落地），
+        清理逻辑无法验证，故先记录不实现。
+        """
         action = _field(event, "action")
         vk = _field(event, "vk")
         if action == "up":
@@ -285,7 +347,7 @@ class KeyboardModule:
     def on_rollover(self, date):
         with self._lock:
             self.save_tables(force=True)       # 旧的一天必须落表（§6.4 跨天）
-            self.save_state_only(force=True)
+            self.save_state_only()
             self._day = date.strftime("%Y-%m-%d") if isinstance(date, datetime) else str(date)
             metrics.reset_counters(self._today)
             self._kpm_today.clear()
@@ -304,7 +366,7 @@ class KeyboardModule:
         return False
 
     # -- 落盘（分级，§6.4）-----------------------------------------------
-    def save_state_only(self, force=False):
+    def save_state_only(self):
         """只写 state.json：30 s 一次，~2 KB，不随历史增长。"""
         with self._lock:
             if not self._today["key_counts"]:
@@ -315,6 +377,7 @@ class KeyboardModule:
                 metrics.counters_to_payload(self._session),
                 self._day, self._first_key, self._last_key,
                 extra={"mode": self.mode, "state": self._state},
+                now_fn=self._now,          # saved_at 必须走注入时钟（可离线固定）
             )
             return self.state_file
 
@@ -337,24 +400,46 @@ class KeyboardModule:
             self._tick()
 
     def _tick(self):
-        """定时落盘检查：state 与 tables 各按自己的周期（§6.4）。"""
+        """定时落盘检查：state 与 tables 各按自己的周期（§6.4）。
+
+        跨天检查按 ROLLOVER_CHECK_S 门控：每帧 `strftime` 折合约 0.09 个百分点，
+        而日期只有落到落盘节拍上才有意义（CR-keyboard-002 裁决 3）。
+        异常一律转成 error，并在下一次成功时自动恢复（裁决 5）。
+        """
         now = self._mono()
         try:
-            if self.maybe_rollover():
-                return
+            if now >= self._next_rollover:
+                self._next_rollover = now + ROLLOVER_CHECK_S
+                if self.maybe_rollover():
+                    return
             if now >= self._next_state:
                 self._next_state = now + self._state_interval
                 self.save_state_only()
             if now >= self._next_tables:
                 self._next_tables = now + self._tables_interval
                 self.save_tables()
-        except OSError as exc:
-            self._state = "error"
-            self._error = str(exc)
+        except Exception as exc:           # csv.Error 之类不得静默杀死线程
+            self._mark_error(exc)
+        else:
+            self._recover()
+
+    def _mark_error(self, exc):
+        """统一错误出口：置 error，但不改变采集是否在跑（线程必须活着）。"""
+        self._state = "error"
+        self._error = str(exc)
+
+    def _recover(self):
+        """一次成功即把临时 error 收回基线，避免瞬时故障永久卡在 error。
+
+        基线可能是 degraded：降级原因单独存在 _base_error，恢复时原样还原。
+        """
+        if self._state == "error":
+            self._state = self._base_state
+            self._error = self._base_error
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """结构严格对应 §5.2；总次数与类别由 derived_totals 现算。"""
+        """结构严格对应 §5.2 + 架构 §6.2 的 effective_mode；总数与类别现算。"""
         with self._lock:
             return {
                 "today": metrics.counters_view(self._today),
@@ -362,22 +447,35 @@ class KeyboardModule:
                 "first_key": self._first_key.strftime("%H:%M:%S") if self._first_key else None,
                 "last_key": self._last_key.strftime("%H:%M:%S") if self._last_key else None,
                 "mode": self.mode,
+                "effective_mode": self.effective_mode,
                 "state": self._state,
                 "error": self._error,
             }
 
     # -- 内部 ------------------------------------------------------------
     def _restore(self):
-        state = store.load_state(self.state_file)
+        """从 state.json 继承（**只在本进程首次 start 调用**，见 CR-002 裁决 1）。
+
+        跨日一律不继承 today：昨日计数绝不写进今日行（first/last 一并清空）；
+        session 仅在"同一次开机"内继承，靠 boot_ts 判定（store.inherit_rule）。
+        """
         today_str = self._now().strftime("%Y-%m-%d")
         self._day = today_str
-        inherit_today, inherit_session = store.inherit_rule(state, today_str)
+        state = store.load_state(self.state_file)
         if not state:
             return
+        inherit_today, inherit_session = store.inherit_rule(state, today_str)
         if inherit_today:
             self._adopt(metrics.counters_from_payload(state.get("today")), self._today)
             self._first_key = _parse_hms(state.get("first_key"), self._now())
             self._last_key = _parse_hms(state.get("last_key"), self._now())
+        else:
+            # 同一进程内换新实例（暂停/恢复）时内存里可能还留着昨日的计数
+            metrics.reset_counters(self._today)
+            self._kpm_today.clear()
+            self._first_key = None
+            self._last_key = None
+            self._down.clear()
         if inherit_session:
             self._adopt(metrics.counters_from_payload(state.get("session")), self._session)
 

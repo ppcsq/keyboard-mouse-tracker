@@ -152,8 +152,15 @@ def load_state(path):
     return data if isinstance(data, dict) else None
 
 
-def save_state(path, today_payload, session_payload, day, first_key, last_key, extra=None):
+def save_state(path, today_payload, session_payload, day, first_key, last_key, extra=None,
+               now_fn=None):
+    """写 state.json。`now_fn` 用于注入时钟（默认取系统时间）。
+
+    `saved_at` 必须可注入：否则落盘相关测试会变成时间竞态，
+    且改系统时间时它会与 `date` 不一致（CR-keyboard-002 裁决 5）。
+    """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    saved_at = now_fn() if now_fn is not None else datetime.now()
     payload = {
         "schema_version": SCHEMA_VERSION,
         "boot_ts": round(boot_timestamp(), 3),
@@ -162,7 +169,7 @@ def save_state(path, today_payload, session_payload, day, first_key, last_key, e
         "session": dict(session_payload or {}),
         "first_key": hms(first_key),
         "last_key": hms(last_key),
-        "saved_at": stamp(datetime.now()),
+        "saved_at": stamp(saved_at),
     }
     if extra:
         payload.update(extra)
