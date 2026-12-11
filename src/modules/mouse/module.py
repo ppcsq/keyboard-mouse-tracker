@@ -115,7 +115,7 @@ class MouseModule:
 
     def __init__(self, cfg=None, bus=None, clock=None, storage=None, platform_ctx=None,
                  data_dir=None, now_fn=None, cursor_fn=None, key_state_fn=None,
-                 screen=None, mono_fn=None, dbl_time_fn=None, boot_ts_fn=None,
+                 screen=None, mono_fn=None, dbl_time_fn=None,
                  state_flush_s=None, table_flush_s=None):
         self.cfg = dict(self.default_config())
         self.cfg.update(cfg or {})
@@ -132,7 +132,6 @@ class MouseModule:
         self._read_cursor = cursor_fn or (win32.get_cursor_pos if win32 else _no_cursor)
         self._read_key = key_state_fn or (win32.get_async_key_state if win32 else _no_key)
         self._dbl_time_fn = dbl_time_fn or (win32.get_double_click_time if win32 else _default_dbl_ms)
-        self._boot_ts_fn = boot_ts_fn or self._system_boot_ts
 
         self._screen = self._resolve_screen(screen)
         self._mm_per_px = (self._screen.mm_per_px if self._screen is not None
@@ -158,7 +157,6 @@ class MouseModule:
 
         self._lock = threading.RLock()
         self._today = {"move": metrics.new_move(), "click": metrics.new_click()}
-        self._session = {"move": metrics.new_move(), "click": metrics.new_click()}
         # 15 分钟分桶：{桶号: {"click_total": int, "move_px": float}}，跨天清空。
         # 桶不落 state.json：开关关闭时它根本不存在，开启时按日整块覆盖。
         self._buckets = {}
@@ -168,7 +166,6 @@ class MouseModule:
         self._states_prev = [0] * len(metrics.MOUSE_VKS)
 
         now = self._now()
-        self._boot_ts = None
         self._day = now.strftime("%Y-%m-%d")
         self._day_key = (now.year, now.month, now.day)
 
@@ -281,7 +278,6 @@ class MouseModule:
                 # 异常帧的坐标不可信：不清 last_pos，恢复帧会把异常期间用户挪过的
                 # 那段位移一次性算进来（跳变过滤只兜 >2500 px 的情况，兜不住全部）
                 metrics.drop_position(self._today["move"])
-                metrics.drop_position(self._session["move"])
             else:
                 self._move_fails = 0
                 self._recover("move")
@@ -307,14 +303,11 @@ class MouseModule:
         if pos is None:
             # 失败本帧跳过，且不能让恢复时算出一大段假位移
             metrics.drop_position(self._today["move"])
-            metrics.drop_position(self._session["move"])
             return
         jump = self._max_jump
         today = self._today["move"]
-        session = self._session["move"]
         with self._lock:
             dist = metrics.apply_move(today, pos, wall, jump)
-            metrics.apply_move(session, pos, wall, jump)
             if dist > 0.0 and self._bucket_on:
                 self._bump_move(bucket, dist)
         if dist > 0.0:
@@ -337,10 +330,8 @@ class MouseModule:
             return
         window = self._window()
         today = self._today["click"]
-        session = self._session["click"]
         with self._lock:
             hit = metrics.apply_clicks(today, edges, mono, window)
-            metrics.apply_clicks(session, edges, mono, window)
             if self._bucket_on:
                 self._bump_click(bucket, len(hit))
         self._dirty = True
@@ -394,7 +385,7 @@ class MouseModule:
 
     # -- 跨天 ------------------------------------------------------------
     def on_rollover(self, date):
-        """跨天结算：先 flush 旧日的表与桶，再清零今日（session 保留）。"""
+        """跨天结算：先 flush 旧日的表与桶，再清零今日（只按日统计，无 session）。"""
         moment = date if isinstance(date, datetime) else datetime.combine(date, datetime.min.time())
         with self._lock:
             self._flush_state(force=True)
@@ -420,8 +411,7 @@ class MouseModule:
         if not self._has_activity():
             return None
         with self._lock:
-            store.save_state(self.storage, self._day, self._today, self._session,
-                             self._boot_ts_value(), self._now())
+            store.save_state(self.storage, self._day, self._today, self._now())
             self._fatal = None
         return store.state_path(self.storage)
 
@@ -485,7 +475,10 @@ class MouseModule:
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """架构 §6.2 四字段 + 嵌套 today/session + 两项首末次时间（移动）。"""
+        """架构 §6.2 四字段 + 嵌套 today + 两项首末次时间（移动）。
+
+        只按日统计，**没有"本次开机"累计**（2026-12-11 用户裁定：去掉 session）。
+        """
         with self._lock:
             move_on = self._move_on
             click_on = self._click_on
@@ -493,14 +486,9 @@ class MouseModule:
                 "move": self._move_view(self._today["move"]) if move_on else None,
                 "click": metrics.click_view(self._today["click"]) if click_on else None,
             }
-            session = {
-                "move": self._move_view(self._session["move"]) if move_on else None,
-                "click": metrics.click_view(self._session["click"]) if click_on else None,
-            }
             state, error = self._aggregate()
             return {
                 "today": today,
-                "session": session,
                 "first_move": metrics.hms(self._today["move"]["first_move"]) if move_on else None,
                 "last_move": metrics.hms(self._today["move"]["last_move"]) if move_on else None,
                 "mode": "poll",
@@ -565,8 +553,6 @@ class MouseModule:
         with self._lock:
             metrics.reset_move(self._today["move"])
             metrics.reset_click(self._today["click"])
-            metrics.reset_move(self._session["move"])
-            metrics.reset_click(self._session["click"])
             self._dirty = False
 
         state = store.load_state(self.storage)
@@ -575,16 +561,10 @@ class MouseModule:
         self._day_key = (now.year, now.month, now.day)
         if not state:
             return
-        inherit_today, inherit_session = store.inherit_rule(
-            state, self._day, self._boot_ts_value())
-        if inherit_today:
+        if store.inherit_today(state, self._day):
             move, click = store.restore_pair(state.get("today"), now)
             metrics.merge_move(self._today["move"], move)
             metrics.merge_click(self._today["click"], click)
-        if inherit_session:
-            move, click = store.restore_pair(state.get("session"), now)
-            metrics.merge_move(self._session["move"], move)
-            metrics.merge_click(self._session["click"], click)
 
     def _degrade_if_needed(self):
         """high_precision 但 Raw Input 未落地：降级为估算，显式标记，不崩不停（§3.4）。"""
@@ -603,22 +583,6 @@ class MouseModule:
         if isinstance(ctx, dict):
             provider = ctx.get("rawinput")
         return provider is not None and callable(getattr(provider, "take", None))
-
-    def _boot_ts_value(self):
-        if self._boot_ts is None:
-            try:
-                self._boot_ts = float(self._boot_ts_fn())
-            except Exception:
-                self._boot_ts = float(self._now().timestamp())
-        return self._boot_ts
-
-    def _system_boot_ts(self):
-        now = self._now()
-        try:
-            tick = int(win32.get_tick_count64()) if win32 else 0
-        except Exception:
-            tick = 0
-        return now.timestamp() - tick / 1000.0
 
     def _resolve_screen(self, screen):
         if screen is not None:

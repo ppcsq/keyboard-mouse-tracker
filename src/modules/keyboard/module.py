@@ -156,9 +156,7 @@ class KeyboardModule:
 
         self._lock = threading.RLock()
         self._today = metrics.new_counters()
-        self._session = metrics.new_counters()
         self._buckets = {}               # 今日 {桶号: 次数}，跨天清空
-        self._session_buckets = {}       # 本次开机 {(日期, 桶号): 次数}，跨天保留
         self._down = set()
         self._day = self._now().strftime("%Y-%m-%d")
         self._first_key = None
@@ -316,12 +314,9 @@ class KeyboardModule:
             name = metrics.apply_press(self._today, vk, ts)
             if name is None:
                 return
-            metrics.apply_press(self._session, vk, ts)
             wall = self._now()            # 复用同一次取时间，不额外取钟
             if self.bucket_enabled:
-                index = metrics.bump_bucket(self._buckets, wall)
-                key = (self._day, index)   # 日期前缀：跨天不合并同一时刻槽
-                self._session_buckets[key] = self._session_buckets.get(key, 0) + 1
+                metrics.bump_bucket(self._buckets, wall)
             if self._first_key is None:
                 self._first_key = wall
             self._last_key = wall
@@ -381,7 +376,6 @@ class KeyboardModule:
             store.save_state(
                 self.state_file,
                 metrics.counters_to_payload(self._today),
-                metrics.counters_to_payload(self._session),
                 self._day, self._first_key, self._last_key,
                 extra={"mode": self.mode, "state": self._state},
                 now_fn=self._now,          # saved_at 必须走注入时钟（可离线固定）
@@ -466,16 +460,14 @@ class KeyboardModule:
     def snapshot(self):
         """结构严格对应 §5.2 + 架构 §6.2 的 effective_mode；总数与类别现算。
 
+        只按日统计，**没有"本次开机"累计**（2026-12-11 用户裁定：去掉 session）。
         `buckets_active`：分桶关 -> None（未采集）；开且无事件 -> 0；开且有事件 -> 非零桶数。
         """
         with self._lock:
             today = metrics.counters_view(self._today)
-            session = metrics.counters_view(self._session)
             today["buckets_active"] = self._buckets_active(self._buckets)
-            session["buckets_active"] = self._buckets_active(self._session_buckets)
             return {
                 "today": today,
-                "session": session,
                 "first_key": self._first_key.strftime("%H:%M:%S") if self._first_key else None,
                 "last_key": self._last_key.strftime("%H:%M:%S") if self._last_key else None,
                 "mode": self.mode,
@@ -493,16 +485,15 @@ class KeyboardModule:
     def _restore(self):
         """从 state.json 继承（**只在本进程首次 start 调用**，见 CR-002 裁决 1）。
 
-        跨日一律不继承 today：昨日计数绝不写进今日行（first/last 一并清空）；
-        session 仅在"同一次开机"内继承，靠 boot_ts 判定（store.inherit_rule）。
+        跨日一律不继承 today：昨日计数绝不写进今日行（first/last 一并清空）。
+        只按日统计，没有"本次开机"段可继承（2026-12-11 去掉 session）。
         """
         today_str = self._now().strftime("%Y-%m-%d")
         self._day = today_str
         state = store.load_state(self.state_file)
         if not state:
             return
-        inherit_today, inherit_session = store.inherit_rule(state, today_str)
-        if inherit_today:
+        if store.inherit_today(state, today_str):
             self._adopt(metrics.counters_from_payload(state.get("today")), self._today)
             self._first_key = _parse_hms(state.get("first_key"), self._now())
             self._last_key = _parse_hms(state.get("last_key"), self._now())
@@ -513,8 +504,6 @@ class KeyboardModule:
             self._first_key = None
             self._last_key = None
             self._down.clear()
-        if inherit_session:
-            self._adopt(metrics.counters_from_payload(state.get("session")), self._session)
 
     @staticmethod
     def _adopt(restored, target):

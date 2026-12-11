@@ -142,10 +142,9 @@ class ModuleTests(unittest.TestCase):
         snap = self.mod.snapshot()
         expected = {"press_total", *metrics.CATEGORIES, "buckets_active"}
         self.assertEqual(set(snap["today"]), expected)
-        self.assertEqual(set(snap["session"]), expected)
+        self.assertNotIn("session", snap, "只按日统计，无本次开机段")
         # 分桶关：未采集 -> None（架构 §3.0 语义）
         self.assertIsNone(snap["today"]["buckets_active"])
-        self.assertIsNone(snap["session"]["buckets_active"])
         # 架构 §6.2：mode / effective_mode / state / error 四字段齐全
         for field in ("first_key", "last_key", "mode", "effective_mode", "state", "error"):
             self.assertIn(field, snap)
@@ -426,7 +425,7 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(self.mod._dirty)
 
     # -- 跨天与继承 ------------------------------------------------------
-    def test_rollover_resets_today_keeps_session(self):
+    def test_rollover_resets_today(self):
         self.mod._press(0x41, ts=0.0)
         self.mod.save_tables(force=True); self.mod.save_state_only()
 
@@ -435,7 +434,6 @@ class ModuleTests(unittest.TestCase):
 
         snap = self.mod.snapshot()
         self.assertEqual(snap["today"]["press_total"], 0)
-        self.assertEqual(snap["session"]["press_total"], 1)
         self.assertEqual(store.keys_of_date(store.keys_path(self.dir), "2026-12-10"), {"A": 1})
         self.assertEqual([r["date"] for r in store.read_daily(store.daily_path(self.dir))],
                          ["2026-12-10"])
@@ -483,8 +481,7 @@ class ModuleTests(unittest.TestCase):
         self.mod.start()
         try:
             snap = self.mod.snapshot()
-            self.assertEqual(snap["today"]["press_total"], 10, "恢复后当日仍是 10")
-            self.assertEqual(snap["session"]["press_total"], 10, "session 也不得翻倍")
+            self.assertEqual(snap["today"]["press_total"], 10, "恢复后当日仍是 10，不翻倍")
         finally:
             self.mod.stop()
 
@@ -604,7 +601,6 @@ class BucketTests(unittest.TestCase):
         mod._press(0x41, ts=0.0)
         snap = mod.snapshot()
         self.assertEqual(snap["today"]["buckets_active"], 2)
-        self.assertEqual(snap["session"]["buckets_active"], 2)
 
 
 if __name__ == "__main__":

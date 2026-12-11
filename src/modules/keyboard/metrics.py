@@ -155,7 +155,7 @@ def rising_edges(prev_state, curr_state):
 
 
 def counters_view(counters):
-    """snapshot.today / session 结构（§5.2）：只有派生字段。
+    """snapshot.today 结构（§5.2）：只有派生字段。
 
     `buckets_active` 由 module 追加（它依赖开关与桶字典，不属于纯计数）。
     """
@@ -170,7 +170,7 @@ def reset_counters(counters):
 
 
 def counters_to_payload(counters):
-    """写入 state.json 的 today/session 段（§6.3）：只有 key_counts。"""
+    """写入 state.json 的 today 段（§6.3）：只有 key_counts。"""
     return {
         "key_counts": {k: int(v) for k, v in sorted(counters["key_counts"].items()) if v > 0},
     }

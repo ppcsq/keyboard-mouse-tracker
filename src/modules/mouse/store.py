@@ -34,7 +34,6 @@ DAILY_FIELDS = [
 # §2.3：分桶表 5 列。
 BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "click_total", "move_px"]
 
-BOOT_MATCH_S = 120        # 与 keyboard 一致：开机时间相差 120 s 内视为同一次开机
 
 MOVE_COLUMNS = ("move_px", "screen_m", "hand_m", "first_move", "last_move")
 CLICK_COLUMNS = ("click_total", "click_left", "click_right", "click_middle",
@@ -167,19 +166,17 @@ def load_state(storage):
     return data if isinstance(data, dict) else None
 
 
-def save_state(storage, day, today, session, boot_ts, now_dt):
-    """today/session 均为 {"move": 累计, "click": 累计} 的运行时对象。"""
+def save_state(storage, day, today, now_dt):
+    """today 为 {"move": 累计, "click": 累计} 的运行时对象。
+
+    只按日统计：**没有 session 段、没有 boot_ts**（2026-12-11 去掉"本次开机"）。
+    """
     payload = {
         "schema_version": SCHEMA_VERSION,
-        "boot_ts": round(float(boot_ts), 3),
         "date": day,
         "today": {
             "move": metrics.move_payload(today["move"]),
             "click": metrics.click_payload(today["click"]),
-        },
-        "session": {
-            "move": metrics.move_payload(session["move"]),
-            "click": metrics.click_payload(session["click"]),
         },
         "saved_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -188,21 +185,15 @@ def save_state(storage, day, today, session, boot_ts, now_dt):
     return path
 
 
-def inherit_rule(state, today_str, boot_ts):
-    """哪两段可继承：(today, session)。
-
-    today 要求日期相同；session 要求同一次开机（boot_ts 相差 < 120 s）。
-    与 keyboard/store.inherit_rule 同构。
-    """
+def inherit_today(state, today_str):
+    """state 里的计数能否继承到今日（只按日期判断）。与 keyboard/store.inherit_today 同构。"""
     if not state:
-        return False, False
-    saved = state.get("boot_ts")
-    same_boot = isinstance(saved, (int, float)) and abs(float(saved) - float(boot_ts)) < BOOT_MATCH_S
-    return state.get("date") == today_str, same_boot
+        return False
+    return state.get("date") == today_str
 
 
 # --------------------------------------------------------------------------
-# 反序列化（把 state.json 的 today/session 段还原成运行时对象）
+# 反序列化（把 state.json 的 today 段还原成运行时对象）
 # --------------------------------------------------------------------------
 def restore_pair(state_section, now_dt):
     """{"move": {...}, "click": {...}} -> (move, click) 运行时对象。"""

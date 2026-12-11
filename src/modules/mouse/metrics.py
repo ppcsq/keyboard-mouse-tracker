@@ -182,7 +182,7 @@ def hms(value):
 
 
 def move_view(move, mm_per_px, mouse_dpi, pointer_scale, buckets_active):
-    """snapshot.today.move / session.move。
+    """snapshot.today.move。
 
     buckets_active：分桶关时 None（未采集），开时是非零桶数（0 表示观测到 0）。
     """
@@ -197,7 +197,7 @@ def move_view(move, mm_per_px, mouse_dpi, pointer_scale, buckets_active):
 
 
 def click_view(click):
-    """snapshot.today.click / session.click。"""
+    """snapshot.today.click。"""
     view = {name: int(click["counts"][name]) for name in CLICK_KEYS}
     view["double"] = int(click["double"])
     view["total"] = click_total(click)

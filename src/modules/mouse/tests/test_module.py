@@ -106,7 +106,7 @@ class ModuleTestBase(unittest.TestCase):
             cfg=section, bus=None, clock=self.clock, storage=self.storage,
             platform_ctx=None, data_dir=self.dir,
             cursor_fn=self.cursor, key_state_fn=self.keys, screen=screen,
-            dbl_time_fn=lambda: dbl, boot_ts_fn=lambda: 1000.0,
+            dbl_time_fn=lambda: dbl,
             state_flush_s=state_flush_s, table_flush_s=table_flush_s,
         )
         return self.module
@@ -145,7 +145,7 @@ class StructureTests(ModuleTestBase):
         self.assertEqual(snap["state"], "ok")
         self.assertIsNone(snap["error"])
         self.assertEqual(set(snap["today"]), {"move", "click"})
-        self.assertEqual(set(snap["session"]), {"move", "click"})
+        self.assertNotIn("session", snap, "只按日统计，无本次开机段")
         self.assertEqual(set(snap["today"]["move"]),
                          {"move_px", "screen_m", "hand_m", "hand_mode", "buckets_active"})
         self.assertEqual(set(snap["today"]["click"]),
@@ -191,7 +191,7 @@ class StructureTests(ModuleTestBase):
         m = mouse_module.MouseModule(cfg={"enabled": False}, clock=self.clock,
                                      storage=self.storage, data_dir=self.dir,
                                      screen=SCREEN, dbl_time_fn=lambda: 500,
-                                     boot_ts_fn=lambda: 1000.0)
+                                     )
         self.assertIs(m._read_cursor, origin.get_cursor_pos)
         self.assertIs(m._read_key, origin.get_async_key_state)
         self.assertEqual(m.snapshot()["state"], "disabled")
@@ -389,7 +389,7 @@ class PersistenceTests(ModuleTestBase):
                          {"left", "right", "middle", "x1", "x2", "double"})
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["date"], "2026-12-10")
-        self.assertIn("boot_ts", payload)
+        self.assertNotIn("session", payload, "只按日统计")
         self.assertIn("saved_at", payload)
 
     def test_分项开关_关移动(self):
@@ -398,7 +398,6 @@ class PersistenceTests(ModuleTestBase):
         self.frames(2)
         snap = m.snapshot()
         self.assertIsNone(snap["today"]["move"])
-        self.assertIsNone(snap["session"]["move"])
         self.assertIsNone(snap["first_move"])
         self.assertEqual(snap["move_state"], "disabled")
         self.assertEqual(self.cursor.calls, 0)          # 关掉就不读光标
@@ -414,7 +413,6 @@ class PersistenceTests(ModuleTestBase):
         self.frames(2)
         snap = m.snapshot()
         self.assertIsNone(snap["today"]["click"])
-        self.assertIsNone(snap["session"]["click"])
         self.assertEqual(snap["click_state"], "disabled")
         self.assertEqual(self.keys.calls, 0)            # 关掉就不读按键
         m.stop()
@@ -423,14 +421,13 @@ class PersistenceTests(ModuleTestBase):
             self.assertEqual(row[column], "")
         self.assertGreater(float(row["move_px"]), 0)
 
-    def test_跨天重置与session保留(self):
+    def test_跨天重置(self):
         m = self.build(cursor=FakeCursor([(i * 4, 0) for i in range(27)]))
         self.frames(26)                    # 100 px
         self.clock.set_now(datetime(2026, 12, 11, 0, 0, 1))
         self.frame()                       # 跨零点后的第一帧
         snap = m.snapshot()
         self.assertEqual(snap["today"]["move"]["move_px"], 4.0)       # 今日已清零后重算
-        self.assertGreater(snap["session"]["move"]["move_px"], 100.0)
         rows = {row["date"]: row for row in self.daily_rows()}
         self.assertIn("2026-12-10", rows)
         self.assertAlmostEqual(float(rows["2026-12-10"]["move_px"]), 100.0, places=6)
@@ -447,7 +444,7 @@ class PersistenceTests(ModuleTestBase):
             cfg={"poll_hz": 50}, bus=None, clock=self.clock, storage=self.storage,
             platform_ctx=None, data_dir=self.dir,
             cursor_fn=FakeCursor([(1000, 0), (1004, 0)]), key_state_fn=FakeKeys(),
-            screen=SCREEN, dbl_time_fn=lambda: 500, boot_ts_fn=lambda: 1000.0,
+            screen=SCREEN, dbl_time_fn=lambda: 500,
         )
         second._restore()
         snap = second.snapshot()
@@ -464,12 +461,12 @@ class PersistenceTests(ModuleTestBase):
         self.frames(11)
         m.stop()
         csv_writes, json_writes = self.storage.csv_writes, self.storage.json_writes
-        px = m.snapshot()["session"]["move"]["move_px"]
+        px = m.snapshot()["today"]["move"]["move_px"]
         m.stop()
         m.stop()
         self.assertEqual(self.storage.csv_writes, csv_writes)
         self.assertEqual(self.storage.json_writes, json_writes)
-        self.assertEqual(m.snapshot()["session"]["move"]["move_px"], px)
+        self.assertEqual(m.snapshot()["today"]["move"]["move_px"], px)
 
     def test_启动与停止的完整周期(self):
         """start() 会起真实线程，但采集源全是假函数；这里只验证不崩、状态正常。"""

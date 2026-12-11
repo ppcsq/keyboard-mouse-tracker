@@ -5,7 +5,7 @@
     data/keyboard_keys.csv     单键明细长表（唯一事实来源）
     data/keyboard_daily.csv    基础层，一天一行（press_total 由明细现算）
     data/keyboard_buckets.csv  15 分钟分桶（可选层，默认关）
-    data/keyboard_state.json   今日/本次开机累计，用于重启继承
+    data/keyboard_state.json   今日累计，用于重启继承（只按日，无"本次开机"）
 
 写入:
     - 先写 .tmp 再 os.replace 原子替换
@@ -14,10 +14,8 @@
 """
 
 import csv
-import ctypes
 import json
 import os
-import time
 from datetime import datetime
 
 SCHEMA_VERSION = 1
@@ -30,9 +28,6 @@ KEYS_FIELDS = ["schema_version", "date", "key", "count"]
 # §6.2 + CR-004 §2.1：基础层只留总数与作息；press_total 与 keys.csv 同一时刻现算
 DAILY_FIELDS = ["schema_version", "date", "press_total", "first_key", "last_key"]
 BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "key_press"]
-
-BOOT_MATCH_S = 120
-
 
 def keys_path(data_dir):
     return os.path.join(data_dir, KEYS_NAME)
@@ -53,16 +48,6 @@ def state_path(data_dir):
 # --------------------------------------------------------------------------
 # 时间
 # --------------------------------------------------------------------------
-def boot_timestamp():
-    """本次开机的墙钟时间戳。取不到则退化为当前时间。"""
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
-        return time.time() - kernel32.GetTickCount64() / 1000.0
-    except Exception:
-        return time.time()
-
-
 def hms(dt):
     return dt.strftime("%H:%M:%S") if dt else ""
 
@@ -188,21 +173,20 @@ def load_state(path):
     return data if isinstance(data, dict) else None
 
 
-def save_state(path, today_payload, session_payload, day, first_key, last_key, extra=None,
-               now_fn=None):
+def save_state(path, today_payload, day, first_key, last_key, extra=None, now_fn=None):
     """写 state.json。`now_fn` 用于注入时钟（默认取系统时间）。
 
     `saved_at` 必须可注入：否则落盘相关测试会变成时间竞态，
     且改系统时间时它会与 `date` 不一致（CR-keyboard-002 裁决 5）。
+
+    只按日统计：**没有 session 段**（2026-12-11 去掉"本次开机"）。
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     saved_at = now_fn() if now_fn is not None else datetime.now()
     payload = {
         "schema_version": SCHEMA_VERSION,
-        "boot_ts": round(boot_timestamp(), 3),
         "date": day,
         "today": dict(today_payload or {}),
-        "session": dict(session_payload or {}),
         "first_key": hms(first_key),
         "last_key": hms(last_key),
         "saved_at": stamp(saved_at),
@@ -219,11 +203,8 @@ def save_state(path, today_payload, session_payload, day, first_key, last_key, e
     return path
 
 
-def inherit_rule(state, today_str, boot_ts=None):
-    """哪些段可继承: (inherit_today, inherit_session)。"""
+def inherit_today(state, today_str):
+    """state 里的计数能否继承到今日（只按日期判断）。"""
     if not state:
-        return False, False
-    boot_ts = boot_timestamp() if boot_ts is None else boot_ts
-    saved = state.get("boot_ts")
-    same_boot = isinstance(saved, (int, float)) and abs(saved - boot_ts) < BOOT_MATCH_S
-    return state.get("date") == today_str, same_boot
+        return False
+    return state.get("date") == today_str

@@ -288,10 +288,11 @@ class StoreTests(unittest.TestCase):
         c = metrics.new_counters()
         metrics.apply_press(c, 0x41, ts=0.0)
         store.save_state(path, metrics.counters_to_payload(c),
-                         metrics.counters_to_payload(c), "2026-12-10", None, None)
+                         "2026-12-10", None, None)
         payload = store.load_state(path)
         self.assertEqual(set(payload["today"]), {"key_counts"})
         self.assertEqual(payload["today"]["key_counts"], {"A": 1})
+        self.assertNotIn("session", payload, "只按日统计，无本次开机段")
 
     def test_saved_at_uses_injected_clock(self):
         """saved_at 必须走注入时钟，否则落盘测试变成时间竞态（裁决 5）。"""
@@ -300,17 +301,16 @@ class StoreTests(unittest.TestCase):
         metrics.apply_press(c, 0x41, ts=0.0)
         fixed = datetime(2026, 12, 10, 9, 30, 15)
         store.save_state(path, metrics.counters_to_payload(c),
-                         metrics.counters_to_payload(c), "2026-12-10", None, None,
-                         now_fn=lambda: fixed)
+                         "2026-12-10", None, None, now_fn=lambda: fixed)
         self.assertEqual(store.load_state(path)["saved_at"], "2026-12-10 09:30:15")
 
-    def test_inherit_rule(self):
+    def test_inherit_today(self):
+        """只按日期判断：同一天才继承，跨日一律不继承（不再看开机时间）。"""
         today = "2026-12-10"
-        boot = store.boot_timestamp()
-        self.assertEqual(store.inherit_rule({"boot_ts": boot, "date": today}, today), (True, True))
-        self.assertEqual(store.inherit_rule({"boot_ts": boot, "date": "2026-12-09"}, today), (False, True))
-        self.assertEqual(store.inherit_rule({"boot_ts": boot - 3600, "date": today}, today), (True, False))
-        self.assertEqual(store.inherit_rule(None, today), (False, False))
+        self.assertTrue(store.inherit_today({"date": today}, today))
+        self.assertFalse(store.inherit_today({"date": "2026-12-09"}, today))
+        self.assertFalse(store.inherit_today({}, today))
+        self.assertFalse(store.inherit_today(None, today))
 
     def test_broken_files_tolerated(self):
         keys = store.keys_path(self.dir)

@@ -77,38 +77,20 @@ def _section(title, lines, state):
     return {"title": title, "lines": lines, "state": normalize_state(state)}
 
 
-def _active_text(buckets_active, bucket_minutes):
-    """桶数 -> 人话。None = 分桶关（未采集），0 = 观测到 0（架构 §3.0）。"""
-    if buckets_active is None:
-        return None
-    minutes = int(buckets_active) * max(1, int(bucket_minutes))
-    if minutes <= 0:
-        return "0 分钟"
-    hours, rest = divmod(minutes, 60)
-    if hours and rest:
-        return "%d 小时 %d 分（%d 个桶）" % (hours, rest, buckets_active)
-    if hours:
-        return "%d 小时（%d 个桶）" % (hours, buckets_active)
-    return "%d 分钟（%d 个桶）" % (rest, buckets_active)
+def _fmt_mouse(snap):
+    """合并后的 mouse 模块（移动 + 点击），对应 docs/20-mouse.md §6。
 
-
-def _fmt_mouse(snap, bucket_minutes=15):
-    """合并后的 mouse 模块（移动 + 点击），对应 docs/20-mouse.md §6。"""
+    只按日统计：不再有「本次开机」段，也不显示「活跃」（2026-12-11 用户裁定）。
+    """
     today = snap.get("today") or {}
-    session = snap.get("session") or {}
     move = today.get("move")
     click = today.get("click")
-    s_move = session.get("move") or {}
-    s_click = session.get("click") or {}
 
     lines = []
     if move:
         approx = "约" if move.get("hand_mode") == "estimate" else ""
         lines.append("今日 光标行程 %s · 手部%s%s"
                      % (_m(move.get("screen_m")), approx, _m(move.get("hand_m"))))
-        active = _active_text(move.get("buckets_active"), bucket_minutes)
-        if active:
-            lines.append("今日 活跃 %s" % active)
     else:
         lines.append("今日 光标行程 未采集")
 
@@ -119,9 +101,6 @@ def _fmt_mouse(snap, bucket_minutes=15):
         lines.append("今日 双击 %s 次" % _num(click.get("double")))
     else:
         lines.append("今日 点击 未采集")
-
-    lines.append("本次开机 光标 %s · 点击 %s 次"
-                 % (_m(s_move.get("screen_m")), _num(s_click.get("total"))))
 
     detail = []
     if snap.get("move_state") not in (None, "ok"):
@@ -135,14 +114,9 @@ def _fmt_mouse(snap, bucket_minutes=15):
     return _section("鼠标", lines, snap.get("state"))
 
 
-def _fmt_keyboard(snap, bucket_minutes=15):
+def _fmt_keyboard(snap):
     today = snap.get("today") or {}
-    session = snap.get("session") or {}
     lines = ["今日 按键 %s 次" % _num(today.get("press_total"))]
-    active = _active_text(today.get("buckets_active"), bucket_minutes)
-    if active:
-        lines.append("今日 活跃 %s" % active)
-    lines.append("本次开机 按键 %s 次" % _num(session.get("press_total")))
     if snap.get("state") in ("degraded", "error") and snap.get("error"):
         lines.append("状态 %s：%s" % (snap.get("state"), snap.get("error")))
     return _section("键盘", lines, snap.get("state"))
@@ -301,7 +275,6 @@ class App:
     def ui_model(self):
         """转成 tray 需要的纯文本模型。"""
         snapshot = self.snapshot_all()
-        bucket_minutes = int(self.cfg.global_section.get("bucket_minutes", 15) or 15)
         sections = []
         for name in self._order:
             formatter = FORMATTERS.get(name)
@@ -312,7 +285,7 @@ class App:
             if self._paused:
                 snap = dict(snap)
                 snap["state"] = "disabled"
-            sections.append(formatter(snap, bucket_minutes))
+            sections.append(formatter(snap))
         return {
             "tooltip": self._tooltip(snapshot),
             "sections": sections,
