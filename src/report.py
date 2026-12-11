@@ -558,9 +558,13 @@ def build_keyboard_svg(keys):
                 % (x, y, w, h))
         if name is None:
             note = _KB_NOTES.get((label, cx, cy), "该键不在采集白名单")
-            out.append(rect + ' fill="none" stroke="var(--border)" '
-                       'stroke-dasharray="2 2"><title>%s</title></rect>'
-                       % _esc(note))
+            # 虚框取 --muted 70%：--border 只有 1.24:1，虚线段几乎融进背景；
+            # --axis 的 1.85:1 在纯白底上仍然偏淡。70% 的 --muted 约 3.5:1，
+            # 一眼能看出边界，但虚线样式仍与实线键帽区分得开
+            out.append(rect + ' fill="none" stroke="var(--muted)" '
+                       'stroke-opacity="0.7" stroke-width="1.6" '
+                       'stroke-dasharray="4 3">'
+                       '<title>%s</title></rect>' % _esc(note))
             cls = "cap cap-off"
         else:
             count = counts.get(name, 0)
@@ -573,7 +577,7 @@ def build_keyboard_svg(keys):
                 # 未按的键：--card 与背景太接近，单靠 --border 几乎看不见，
                 # 用 --muted 半透明描边把键帽轮廓提出来
                 out.append(rect + ' fill="var(--card)" stroke="var(--muted)" '
-                           'stroke-opacity="0.5" stroke-width="1">'
+                           'stroke-opacity="0.6" stroke-width="1.6">'
                            '<title>%s · 未按</title></rect>'
                            % _esc(label))
             cls = "cap"
