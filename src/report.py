@@ -541,17 +541,9 @@ def _kb_range_label(low, high):
 
 
 def build_keyboard_svg(keys):
-    """104 键键位热力图。keys: {键名: 次数}。无逐键数据时返回提示块。
-
-    与分桶柱状图**互不依赖**：分桶关掉时柱状图是提示块，键位图照常出，
-    因为它读的是 keyboard_keys.csv，与 bucket_enabled 无关。
-    """
+    """104 键键位热力图。keys: {键名: 次数}，空数据也照常画出键盘。"""
     counts = {name: int(v) for name, v in (keys or {}).items() if int(v) > 0}
-    if not counts:
-        return ('<div class="notice">该日没有逐键数据'
-                '（<code>keyboard_keys.csv</code> 里没有这一天的记录）。</div>')
-
-    steps = _kb_thresholds(max(counts.values()))
+    steps = _kb_thresholds(max(counts.values()) if counts else 0)
     # 铺满整张画布：键盘不迁就柱状图的 62px 左留白，那 62px 是给纵轴刻度的
     u = (W - 2.0 * KB_PAD) / float(KB_UNITS)
     height = int(round(KB_ROWS * u + 52))

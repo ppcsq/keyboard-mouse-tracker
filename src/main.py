@@ -535,7 +535,14 @@ def _autostart_command():
         py = sys.executable
     if not os.path.isfile(entry):
         entry = os.path.join(HERE, "main.py")
-    return '@echo off\r\nstart "" "%s" "%s"\r\n' % (py, entry)
+    return (
+        '@echo off\r\n'
+        'if not exist "%s" (\r\n'
+        '  del "%%~f0"\r\n'
+        '  exit /b\r\n'
+        ')\r\n'
+        'start "" "%s" "%s"\r\n'
+    ) % (py, py, entry)
 
 
 def set_autostart(enabled):
