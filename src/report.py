@@ -45,6 +45,10 @@ KEYBOARD_BUCKETS = "keyboard_buckets.csv"
 MOUSE_DAILY = "mouse_daily.csv"
 MOUSE_BUCKETS = "mouse_buckets.csv"
 
+# 输出文件名固定，每次覆盖。日报一天看一次，按日命名会让 reports/ 逐日膨胀，
+# 且历史渲染结果本就可由 data/ 里的 CSV 重算，没有留档价值。
+REPORT_NAME = "report.html"
+
 # 三个面的配色（浅色 / 深色各一套；报告是独立文件，自带主题，不用宿主变量）
 THEME_LIGHT = {
     "bg": "#ffffff", "fg": "#1a1c22", "muted": "#6b7280", "border": "#e5e7eb",
@@ -402,6 +406,7 @@ def render_html(day):
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<meta http-equiv=\"Cache-Control\" content=\"no-store\">"
         "<title>%s</title>"
         "<style>%s</style>"
         "<style media=\"(prefers-color-scheme: dark)\">%s</style>"
@@ -415,11 +420,30 @@ def render_html(day):
 
 
 def write_report(data_dir, date, out_dir):
-    """生成报告并返回路径。不写 data/，不联网。"""
+    """生成报告并返回路径。不写 data/，不联网。
+
+    固定写 `<out_dir>/report.html`，覆盖上一次：目录里永远只有这一份，
+    看哪天的图由 `date` 决定（标题里写着日期）。不留历史。
+
+    先写 `.tmp` 再 `os.replace` 原子换入：上一次打开的报告页可能仍被浏览器
+    持有读句柄，直接原地覆写会读到半截内容。`os.replace` 在目标被占用时
+    会失败，此时退回原地覆写（此时浏览器已读完，内容长度变化无副作用）。
+    """
     day = load_day(data_dir, date)
     html = render_html(day)
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "report-%s.html" % date)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(html)
+
+    path = os.path.join(out_dir, REPORT_NAME)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return path

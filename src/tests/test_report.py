@@ -34,8 +34,8 @@ KB_BUCKETS = """schema_version,date,bucket_start,key_press
 1,2026-12-11,09:15,600
 1,2026-12-11,21:45,200
 """
-MS_DAILY = """schema_version,date,move_px,screen_m,hand_m,click_total,click_left,click_right,click_middle,click_x1,click_x2,first_move,last_move
-1,2026-12-11,10000,2.5,0.6,30,20,10,0,0,0,09:02:11,21:51:03
+MS_DAILY = """schema_version,date,move_px,screen_m,click_total,click_left,click_right,click_middle,click_x1,click_x2,first_move,last_move
+1,2026-12-11,10000,2.5,30,20,10,0,0,0,09:02:11,21:51:03
 """
 MS_BUCKETS = """schema_version,date,bucket_start,click_total,move_px
 1,2026-12-11,09:00,10,4000
