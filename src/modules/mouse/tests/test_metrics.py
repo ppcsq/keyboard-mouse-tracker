@@ -96,7 +96,7 @@ class BucketTests(unittest.TestCase):
 
 
 class ConversionTests(unittest.TestCase):
-    """换算公式，与 legacy 一致。"""
+    """换算公式：屏幕行程按 GDI 实测的 mm/px，不涉及 DPI。"""
 
     def test_屏幕换算(self):
         self.assertAlmostEqual(metrics.screen_meters(2560, MM_PER_PX), 0.6, places=9)

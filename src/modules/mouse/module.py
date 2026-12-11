@@ -248,7 +248,8 @@ class MouseModule:
         """一帧采样。帧内只做内存操作：无 I/O、无日志、无字符串拼接。"""
         wall = self._now()
         if (wall.year, wall.month, wall.day) != self._day_key:
-            # 跨天先结算（与 legacy tick() 同序），保证零点后的第一帧计入新的一天
+            # 跨天先结算、再计入本帧：顺序反了会把零点后的第一次位移记到昨天。
+            # 结算后重新取时间，避免落盘耗时把本帧挤到跨天边界另一侧
             try:
                 self.on_rollover(wall)
             except Exception as exc:
