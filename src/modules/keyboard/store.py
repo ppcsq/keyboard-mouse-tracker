@@ -144,6 +144,31 @@ def read_buckets(path):
         return []
 
 
+def load_today_buckets(path, date, to_index=None):
+    """读回该日已落盘的桶，返回 {桶号: 次数}。
+
+    重启继承用：进程内 `_buckets` 从空开始，而 `upsert_buckets` 是**整日块覆盖**，
+    不先把已落盘的行读回来，第一次 flush 就会把当天此前的桶全部抹掉。
+    标签 -> 桶号的换算由调用方传入（store 不依赖 metrics）。
+    """
+    if to_index is None:
+        return {}
+    result = {}
+    for row in read_buckets(path):
+        if row.get("date") != date:
+            continue
+        index = to_index(row.get("bucket_start"))
+        if index is None:
+            continue
+        try:
+            count = int(float(row.get("key_press") or 0))
+        except (TypeError, ValueError):
+            continue
+        if count > 0:
+            result[index] = result.get(index, 0) + count
+    return result
+
+
 def upsert_buckets(path, date, buckets):
     """整日块替换该 date 的所有桶行；只写非零桶，按 bucket_start 升序。
 

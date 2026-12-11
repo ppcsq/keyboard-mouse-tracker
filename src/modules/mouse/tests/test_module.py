@@ -572,6 +572,40 @@ class BucketTests(ModuleTestBase):
         self.assertAlmostEqual(sum(float(r["move_px"]) for r in rows),
                                float(daily["move_px"]), places=6)
 
+    def test_分桶_重启不丢当天已落盘的桶(self):
+        """回归：`upsert_buckets` 是整日块覆盖，重启后若不读回就会抹掉当天此前的桶。"""
+        m = self.build(cfg={"bucket_enabled": True},
+                       cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
+                       keys=FakeKeys([0x01]))
+        self.frames(10)                                # 09:00 桶
+        self.clock.advance(15 * 60)
+        self.frame()                                   # 09:15 桶
+        m.stop()
+        self.assertEqual(len(self.bucket_rows()), 2)
+
+        second = mouse_module.MouseModule(
+            cfg={"bucket_enabled": True}, bus=None, clock=self.clock,
+            storage=self.storage, platform_ctx=None, data_dir=self.dir,
+            cursor_fn=FakeCursor([(2000, 0), (2004, 0)]), key_state_fn=FakeKeys(),
+            screen=SCREEN,
+        )
+        second._restore()
+        self.assertEqual(second.snapshot()["today"]["move"]["buckets_active"], 2,
+                         "重启后已落盘的桶必须读回内存")
+        self.clock.advance(15 * 60)
+        second.scan_once()                             # 首帧只记位置
+        second.scan_once()                             # 09:30 桶
+        second.stop()
+
+        starts = [r["bucket_start"] for r in self.bucket_rows()]
+        self.assertEqual(starts, ["09:00", "09:15", "09:30"], "重启前的桶不得被抹掉")
+        daily = self.daily_rows()[0]
+        rows = self.bucket_rows()
+        self.assertEqual(sum(int(r["click_total"]) for r in rows),
+                         int(daily["click_total"]), "桶之和仍等于继承后的 click_total")
+        self.assertAlmostEqual(sum(float(r["move_px"]) for r in rows),
+                               float(daily["move_px"]), places=6)
+
 
 class DegradeTests(ModuleTestBase):
     def test_高精度降级为估算(self):

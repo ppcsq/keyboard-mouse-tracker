@@ -497,6 +497,7 @@ class KeyboardModule:
             self._adopt(metrics.counters_from_payload(state.get("today")), self._today)
             self._first_key = _parse_hms(state.get("first_key"), self._now())
             self._last_key = _parse_hms(state.get("last_key"), self._now())
+            self._restore_buckets(today_str)
         else:
             # 同一进程内换新实例（暂停/恢复）时内存里可能还留着昨日的计数
             metrics.reset_counters(self._today)
@@ -507,11 +508,26 @@ class KeyboardModule:
 
     @staticmethod
     def _adopt(restored, target):
-        """重启继承：逐键相加，不做类别层面合并（§6.3）。
-
-        桶不落进 state.json，故重启后 buckets_active 从 0 重新累计（见 CR-004 §4.5）。
-        """
+        """重启继承：逐键相加，不做类别层面合并（§6.3）。"""
         metrics.merge_key_counts(target["key_counts"], restored["key_counts"])
+
+    def _restore_buckets(self, today_str):
+        """把该日已落盘的分桶读回内存（2026-12-11 修）。
+
+        没有这一步，`upsert_buckets` 的"整日块覆盖"会在进程重启后的第一次
+        flush 里把当天此前的桶全部抹掉——日表总量是继承来的，桶却从 0 开始，
+        图表会静默少画大半天。
+        """
+        if not self.bucket_enabled:
+            return
+        try:
+            loaded = store.load_today_buckets(self.buckets_file, today_str,
+                                              metrics.bucket_index)
+        except Exception:
+            return                      # 桶文件坏了不阻断采集，最多少画几格
+        if loaded:
+            self._buckets.clear()
+            self._buckets.update(loaded)
 
     def _on_rollover_event(self, date):
         self.on_rollover(date)

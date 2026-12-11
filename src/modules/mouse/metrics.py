@@ -103,6 +103,19 @@ def bucket_label(index, minutes=BUCKET_MINUTES):
     return "%02d:%02d" % (start // 60, start % 60)
 
 
+def bucket_index(label, minutes=BUCKET_MINUTES):
+    """"HH:MM" -> 桶号；非法返回 None（重启读回分桶时用）。"""
+    if not label:
+        return None
+    try:
+        hh, mm = (int(x) for x in str(label).split(":"))
+    except (ValueError, TypeError):
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return (hh * 60 + mm) // minutes
+
+
 # --------------------------------------------------------------------------
 # 点击：上升沿
 # --------------------------------------------------------------------------

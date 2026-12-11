@@ -541,6 +541,26 @@ class MouseModule:
             move, click = store.restore_pair(state.get("today"), now)
             metrics.merge_move(self._today["move"], move)
             metrics.merge_click(self._today["click"], click)
+            self._restore_buckets()
+
+    def _restore_buckets(self):
+        """把该日已落盘的分桶读回内存（2026-12-11 修）。
+
+        没有这一步，`upsert_buckets` 的"整日块覆盖"会在进程重启后的第一次
+        flush 里把当天此前的桶全部抹掉——日表总量是继承来的，桶却从 0 开始，
+        图表会静默少画大半天。
+        """
+        if not self._bucket_on:
+            return
+        try:
+            loaded = store.load_today_buckets(self.storage, self._day,
+                                              self._bucket_minutes)
+        except Exception:
+            return                      # 桶文件坏了不阻断采集，最多少画几格
+        if loaded:
+            self._buckets.clear()
+            self._buckets.update(loaded)
+            self._buckets_dirty = False
 
     def _degrade_if_needed(self):
         """high_precision 但 Raw Input 未落地：降级为估算，显式标记，不崩不停（§3.4）。"""

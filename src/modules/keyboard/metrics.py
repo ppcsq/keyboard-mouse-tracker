@@ -201,6 +201,19 @@ def bucket_label(index):
     return "%02d:%02d" % (index * BUCKET_MINUTES // 60, index * BUCKET_MINUTES % 60)
 
 
+def bucket_index(label):
+    """"HH:MM" -> 桶号；非法返回 None（重启读回分桶时用）。"""
+    if not label:
+        return None
+    try:
+        hh, mm = (int(x) for x in str(label).split(":"))
+    except (ValueError, TypeError):
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return (hh * 60 + mm) // BUCKET_MINUTES
+
+
 def bump_bucket(buckets, dt, n=1):
     """把一次事件累加到 dt 所属的桶，返回桶号。纯整数运算。"""
     index = bucket_of(dt)

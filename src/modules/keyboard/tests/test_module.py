@@ -602,6 +602,59 @@ class BucketTests(unittest.TestCase):
         snap = mod.snapshot()
         self.assertEqual(snap["today"]["buckets_active"], 2)
 
+    def test_分桶_重启不丢当天已落盘的桶(self):
+        """回归：`upsert_buckets` 是整日块覆盖，重启后若不读回就会抹掉当天此前的桶。"""
+        mod = self.make_module(bucket_enabled=True)
+        self.clock.dt = datetime(2026, 12, 10, 9, 1, 0)
+        mod._press(0x41, ts=0.0)
+        self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        mod.stop()
+        self.assertEqual(len(self.read()), 2)
+
+        # 新进程：同一天、同一天已落盘两个桶
+        second = kb_module.KeyboardModule(
+            cfg={"bucket_enabled": True}, bus=FakeBus(), clock=self.clock,
+            data_dir=self.dir, read_fn=lambda vk: False,
+            platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
+        second.start()
+        try:
+            self.assertEqual(second.snapshot()["today"]["buckets_active"], 2,
+                             "重启后已落盘的桶必须读回内存")
+            self.clock.dt = datetime(2026, 12, 10, 9, 35, 0)
+            second._press(0x41, ts=0.0)
+            second.save_tables(force=True)
+        finally:
+            second.stop()
+        self.assertEqual(self.read(), [("2026-12-10", "09:00", 1),
+                                       ("2026-12-10", "09:15", 1),
+                                       ("2026-12-10", "09:30", 1)],
+                         "重启前的桶不得被抹掉")
+        daily = store.read_daily(store.daily_path(self.dir))
+        self.assertEqual(int(daily[0]["press_total"]),
+                         sum(row[2] for row in self.read()),
+                         "桶之和必须仍等于继承后的 press_total")
+
+    def test_分桶_跨天不读回昨日桶(self):
+        mod = self.make_module(bucket_enabled=True)
+        self.clock.dt = datetime(2026, 12, 10, 23, 50, 0)
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        mod.stop()
+
+        self.clock.dt = datetime(2026, 12, 11, 0, 5, 0)
+        second = kb_module.KeyboardModule(
+            cfg={"bucket_enabled": True}, bus=FakeBus(), clock=self.clock,
+            data_dir=self.dir, read_fn=lambda vk: False,
+            platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
+        second.start()
+        try:
+            self.assertEqual(second.snapshot()["today"]["buckets_active"], 0,
+                             "换日不继承：昨日桶绝不进今日")
+        finally:
+            second.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -130,6 +130,32 @@ def read_buckets(storage):
     return storage.read_csv(bucket_path(storage))
 
 
+def load_today_buckets(storage, day, minutes=metrics.BUCKET_MINUTES):
+    """读回该日已落盘的桶，返回 {桶号: {"click_total": int, "move_px": float}}。
+
+    重启继承用：进程内 `_buckets` 从空开始，而 `upsert_buckets` 是**整日块覆盖**，
+    不先把已落盘的行读回来，第一次 flush 就会把当天此前的桶全部抹掉。
+    """
+    result = {}
+    for row in read_buckets(storage):
+        if row.get("date") != day:
+            continue
+        index = metrics.bucket_index(row.get("bucket_start"), minutes)
+        if index is None:
+            continue
+        try:
+            clicks = int(float(row.get("click_total") or 0))
+            px = float(row.get("move_px") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if clicks <= 0 and px <= 0.0:
+            continue
+        slot = result.setdefault(index, metrics.new_bucket())
+        slot["click_total"] += clicks
+        slot["move_px"] += px
+    return result
+
+
 def upsert_buckets(storage, day, buckets, minutes=metrics.BUCKET_MINUTES):
     """buckets: {桶号: {"click_total": int, "move_px": float}}。
 
