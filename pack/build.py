@@ -6,12 +6,12 @@
 
 用哪个解释器跑，就按哪个版本打包（wheel 的 ABI tag 由跑 pip 的解释器决定）。
 
-    python pack/build.py [--zip] [--slim] [--offline]
+    python pack/build.py [--zip] [--slim] [--offline] [--source]
 
 产物：
     dist/InputTracker/
         python/             嵌入式解释器 + Lib/site-packages
-        app/src/            源码（不含 tests）
+        app/src/            源码编译成的 .pyc（--source 则保留明文 .py）
         InputTracker.cmd    唯一入口
         README.txt
 """
@@ -192,11 +192,32 @@ def copy_src(out):
     return src_dst
 
 
+def build_pyc(py_dir, src_dst):
+    """编译成 .pyc 并删掉 .py，对方解压就看不到源码了。
+
+    -b 让 .pyc 落在源码同目录；默认的 __pycache__ 布局在没有 .py 时无法 import。
+    pyc 不是加密，只是门槛：能挡住记事本，挡不住专门逆向的人。
+    """
+    done = subprocess.run([str(py_dir / "python.exe"), "-m", "compileall",
+                           "-b", "-q", str(src_dst)],
+                          capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        say((done.stdout or "") + (done.stderr or ""))
+        fail("compileall 失败")
+    for path in src_dst.rglob("*.py"):
+        path.unlink()
+    for path in src_dst.rglob("__pycache__"):
+        shutil.rmtree(path, ignore_errors=True)
+    say("源码      : 编译成 %d 个 .pyc，.py 已移除"
+        % len(list(src_dst.rglob("*.pyc"))))
+
+
 LAUNCHER = """@echo off
 rem input-tracker: launch the tray and return. No console stays open.
 setlocal
 pushd "%~dp0"
-start "" "python\\pythonw.exe" "app\\src\\main.py"
+start "" "python\\pythonw.exe" "app\\src\\__ENTRY__"
 popd
 endlocal
 """
@@ -240,9 +261,9 @@ def write_text(path, text, encoding="utf-8", newline="\r\n"):
         fh.write(text)
 
 
-def write_launchers(out):
+def write_launchers(out, entry="main.pyc"):
     # .cmd 用 ASCII + CRLF：中文注释在 GBK 控制台下会变乱码甚至截断命令
-    write_text(out / "InputTracker.cmd", LAUNCHER, "ascii")
+    write_text(out / "InputTracker.cmd", LAUNCHER.replace("__ENTRY__", entry), "ascii")
     # 记事本要 BOM 才认 UTF-8（老版本会按 GBK 读成乱码）
     write_text(out / "README.txt", README, "utf-8-sig")
 
@@ -401,6 +422,8 @@ def main(argv=None):
     parser.add_argument("--slim", action="store_true", help="裁剪标准库（有风险）")
     parser.add_argument("--zip", action="store_true", help="额外打出 zip")
     parser.add_argument("--no-verify", action="store_true", help="跳过启动自检")
+    parser.add_argument("--source", action="store_true",
+                        help="保留明文 .py 源码（默认只发 .pyc）")
     args = parser.parse_args(argv)
 
     out = Path(args.out).resolve()
@@ -422,8 +445,14 @@ def main(argv=None):
         slim_stdlib(py_dir)
 
     install_deps(py_dir)
-    copy_src(out)
-    write_launchers(out)
+    src_dst = copy_src(out)
+    if args.source:
+        say("源码      : 保留明文 .py")
+        entry = "main.py"
+    else:
+        build_pyc(py_dir, src_dst)
+        entry = "main.pyc"
+    write_launchers(out, entry)
 
     if not args.no_verify:
         verify(out)
