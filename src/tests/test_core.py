@@ -276,8 +276,14 @@ class MainAssemblyTests(unittest.TestCase):
     def test_装配与UI模型(self):
         cfg = Config.load(self.cfg_path, LOGGER)
         app = app_main.App(cfg, LOGGER, data_dir=self.td.name).build()
-        self.assertIn("mouse_click", app.modules)
         self.assertIn("keyboard", app.modules)
+        # 抑制不变式：mouse 在则 mouse_click 必须不在，否则同一块鼠标被两套代码各记一遍。
+        # 两种分支都必须成立，这样 mouse 落地前后这条测试都不用改。
+        if "mouse" in app.modules:
+            self.assertNotIn("mouse_click", app.modules)
+            self.assertIn("鼠标", [s["title"] for s in app.ui_model()["sections"]])
+        else:
+            self.assertIn("mouse_click", app.modules)      # 过渡期回退
         model = app.ui_model()
         self.assertIn("tooltip", model)
         self.assertTrue(model["sections"])
@@ -298,14 +304,21 @@ class MainAssemblyTests(unittest.TestCase):
         self.assertIsInstance(seen[0], datetime)
 
     def test_缺失模块不阻断启动(self):
+        """注册表里任一模块导入失败，其余模块仍须正常装配。"""
         cfg = Config.load(self.cfg_path, LOGGER)
         app = app_main.App(cfg, LOGGER, data_dir=self.td.name)
-        self.assertEqual(app_main.MODULE_REGISTRY[0][0], "mouse")
-        app.build()
-        # mouse 合并模块尚未落地；此时必须回退加载旧的 mouse_click，否则点击统计断档
-        self.assertIn("mouse", app.missing)
-        self.assertIn("mouse_click", app.modules)
-        self.assertNotIn("mouse", app.modules)
+        original = app_main.MODULE_REGISTRY
+        try:
+            app_main.MODULE_REGISTRY = (("bogus", "modules.no_such_module", "NoSuch"),) + original
+            app.build()
+        finally:
+            app_main.MODULE_REGISTRY = original
+
+        self.assertIn("bogus", app.missing)
+        self.assertIn("keyboard", app.modules)            # 缺失模块不阻断其余
+        self.assertNotIn("bogus", app.modules)
+        # 无论 mouse 是否已落地，二者最多有一个在跑（抑制不变式）
+        self.assertEqual(len({"mouse", "mouse_click"} & set(app.modules)), 1)
 
     def test_状态收敛四态(self):
         self.assertEqual(normalize_state("degraded"), "degraded")
