@@ -12,6 +12,7 @@
     python main.py --probe      # 只读体检：屏幕尺寸、配置、模块可用性
     python main.py --test       # 离线测试（不触碰真实输入）
     python main.py --once       # 启动后打印一次 snapshot 即退出（会写 data/）
+    python main.py --report     # 生成当日分桶图表报告（纯读，不采集）
     python main.py --no-tray    # 无界面运行，Ctrl+C 退出
 """
 
@@ -32,6 +33,7 @@ ROOT = os.path.dirname(HERE)
 DATA_DIR = os.path.join(ROOT, "data")
 LOG_DIR = os.path.join(ROOT, "logs")
 CONFIG_PATH = os.path.join(ROOT, "config.json")
+REPORTS_DIR = os.path.join(ROOT, "reports")
 
 from core import (Clock, Config, EventBus, Storage, setup_logging)         # noqa: E402
 from core.errors import normalize_state                                     # noqa: E402
@@ -425,6 +427,8 @@ def parse_args(argv=None):
     parser.add_argument("--probe", action="store_true", help="只读体检，不采集不写盘")
     parser.add_argument("--test", action="store_true", help="离线测试，不触碰真实输入")
     parser.add_argument("--once", action="store_true", help="启动并打印一次后退出")
+    parser.add_argument("--report", nargs="?", const="", default=None, metavar="DATE",
+                        help="生成分桶图表报告（默认今天，可指定 YYYY-MM-DD）")
     parser.add_argument("--no-tray", action="store_true", help="无界面运行")
     parser.add_argument("--config", default=CONFIG_PATH, help="配置文件路径")
     parser.add_argument("--verbose", action="store_true", help="输出 debug 日志")
@@ -483,6 +487,20 @@ def json_dumps(obj):
         return repr(obj)
 
 
+def cmd_report(args):
+    """生成分桶图表报告。纯读 data/，不采集、不写盘、不抢单实例互斥体。"""
+    import report as report_mod
+    day = (args.report or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        print("日期格式应为 YYYY-MM-DD，收到：%r" % day)
+        return 1
+    path = report_mod.write_report(DATA_DIR, day, REPORTS_DIR)
+    print("报告已生成：%s" % path)
+    return 0
+
+
 def main(argv=None):
     args = parse_args(argv)
     level = "debug" if args.verbose else None
@@ -494,6 +512,9 @@ def main(argv=None):
 
     if args.probe:
         return cmd_probe(args, cfg, logger)
+
+    if args.report is not None:
+        return cmd_report(args)
 
     handle = None
     if cfg.global_section.get("single_instance", True) and not args.once:
