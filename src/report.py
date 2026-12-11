@@ -640,7 +640,7 @@ body{margin:0;background:var(--bg)}
 .wrap{background:var(--bg);color:var(--fg);min-height:100vh;padding:28px 24px 36px;
 font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 .inner{max-width:1560px;margin:0 auto}
-h1{font-size:16px;font-weight:500;margin:0 0 22px}
+h1{font-size:24px;font-weight:500;margin:0 0 26px}
 /* 主题开关：radio + 兄弟选择器，零 JS。input 必须是 .wrap 的前置兄弟，
    否则 #th-dark:checked ~ .wrap 选不中，切换会静默失效 */
 .th{position:absolute;width:0;height:0;opacity:0;pointer-events:none}
@@ -653,7 +653,7 @@ user-select:none;-webkit-user-select:none}
 @media (prefers-color-scheme: light){ body:not(:has(.th:checked)) .sw label[for="th-light"]{%(active)s} }
 @media (prefers-color-scheme: dark){ body:not(:has(.th:checked)) .sw label[for="th-dark"]{%(active)s} }
 svg{display:block}
-.pt{font-size:17px;font-weight:500}
+.pt{font-size:16px;font-weight:500}
 .ax{font-size:15px}
 .empty{font-size:15px}
 .notice{color:var(--muted);font-size:15px;padding:16px 0}
@@ -663,7 +663,7 @@ svg{display:block}
 .kb text{pointer-events:none}
 .cap{font-size:15px}
 .cap-off{font-size:12px}
-.sub{font-size:14px;font-weight:500;margin:34px 0 14px}
+.sub{font-size:16px;font-weight:500;margin:30px 0 16px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
@@ -708,7 +708,7 @@ def render_html(day):
         "<div class=\"inner\">"
         "<h1>%s</h1>"
         "%s"
-        "<h2 class=\"sub\">键盘键位</h2>%s"
+        "<h2 class=\"sub\">键盘键位热力图</h2>%s"
         "</div></div></body></html>\n"
         % (_esc(day["date"]), _CSS % light, _CSS % dark,
            _SWITCH_CSS % (_theme_vars(THEME_LIGHT), _theme_vars(THEME_DARK),
