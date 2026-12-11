@@ -668,7 +668,7 @@ svg{display:block}
 .kb{display:block;margin-top:64px}
 /* 图注：放图下方、居中、用 --muted。图上方的标题会被误读成"下一节的开头"，
    放下方才是"这张图叫什么"；弱化颜色让它不与图争视线 */
-.fig{font-size:15px;color:var(--muted);text-align:center;margin:14px 0 0}
+.fig{font-size:18px;color:var(--fg);text-align:center;margin:16px 0 0}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
