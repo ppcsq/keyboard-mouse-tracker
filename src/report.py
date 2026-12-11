@@ -381,13 +381,15 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:
 
 
 def _card_value(value, unit):
-    """卡片数字。None -> 「—」（未采集，不写 0）。"""
+    """卡片数字，带单位。None -> 「—」（未采集，不写 0）。"""
     if value is None:
         return "—"
     if unit == "米":
         return "%.1f 米" % float(value)
     if unit == "px":
         return "{:,.0f} px".format(float(value))
+    if unit == "次":
+        return "{:,.0f} 次".format(float(value))
     return "{:,.0f}".format(float(value))
 
 

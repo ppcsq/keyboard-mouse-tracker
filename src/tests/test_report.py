@@ -212,7 +212,8 @@ class ReportTests(unittest.TestCase):
         self._full()
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
         self.assertEqual(html.count('class="card"'), 3)
-        for label, value in (("键盘按键", "1,200"), ("鼠标点击", "30"), ("光标行程", "2.5 米")):
+        for label, value in (("键盘按键", "1,200 次"), ("鼠标点击", "30 次"),
+                             ("光标行程", "2.5 米")):
             self.assertIn('>%s</div><div class="v">%s</div>' % (label, value), html)
 
     def test_无数据日不崩(self):
