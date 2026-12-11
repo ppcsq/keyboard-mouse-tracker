@@ -41,6 +41,10 @@ MS_BUCKETS = """schema_version,date,bucket_start,click_total,move_px
 1,2026-12-11,09:00,10,4000
 1,2026-12-11,10:00,20,6000
 """
+KB_KEYS = """schema_version,date,key,count
+1,2026-12-11,A,120
+1,2026-12-11,Space,300
+"""
 
 
 class ReportTests(unittest.TestCase):
@@ -146,6 +150,110 @@ class ReportTests(unittest.TestCase):
     def test_无数据日不崩(self):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
         self.assertTrue(os.path.isfile(path))
+
+
+class KeyboardTests(unittest.TestCase):
+    """键位热力图：布局表的自洽性 + 数据与布局的对应关系。
+
+    布局表是手写的 92 个坐标，错一个数字就是「那个键永远空白」或者
+    「两个键叠在一起」——都是打开浏览器也看不出来的错，所以用结构化断言守。
+    """
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.dir = self.td.name
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _write(self, name, text):
+        with open(os.path.join(self.dir, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def _quarters(self):
+        """把每个键展开成 1/4 单位的方格：返回 {(qx, qy): 标签}。"""
+        cells = {}
+        for label, _name, x, y, w, h in report._KEY_CELLS:
+            for qx in range(int(round(x * 4)), int(round((x + w) * 4))):
+                for qy in range(int(round(y * 4)), int(round((y + h) * 4))):
+                    cells.setdefault((qx, qy), []).append(label)
+        return cells
+
+    def test_键位不重叠(self):
+        for (qx, qy), labels in self._quarters().items():
+            self.assertEqual(len(labels), 1, "位置 (%.2fu, %.2fu) 被 %s 重叠"
+                             % (qx / 4.0, qy / 4.0, labels))
+
+    def test_主键区每行铺满15u(self):
+        """主键区五行必须从 0 铺到 15u：有空洞说明某个键坐错了列。"""
+        cells = {}
+        for label, _name, x, y, w, h in report._KEY_CELLS:
+            if x + w <= 15.0 and 1 <= y <= 5:
+                for qx in range(int(round(x * 4)), int(round((x + w) * 4))):
+                    cells[(qx, int(y))] = label
+        for row in range(1, 6):
+            for qx in range(60):                      # 15u = 60 个 1/4 格
+                self.assertIn((qx, row), cells, "第 %d 行 x=%.2fu 是空的"
+                              % (row, qx / 4.0))
+
+    def test_布局内键名不重复(self):
+        """同一键名出现两次，只会有一个格子拿到数，另一个永远空白。"""
+        names = [name for _l, name, _x, _y, _w, _h in report._KEY_CELLS if name]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_功能行只有功能键(self):
+        """y=0 只放 Esc / F1–F12 / PrtSc / Scroll / Pause。
+
+        小键盘整块上移一行时，Num 与 `/ * -` 会跑到 y=0——图看着像对的，
+        但 0 键会与 LShift 同高、右下角空出一块。这条守的就是这个。
+        """
+        labels = {label for label, _n, _x, y, _w, _h in report._KEY_CELLS if y == 0}
+        expected = {"Esc", "PrtSc", "Scroll", "Pause"}
+        expected |= {"F%d" % i for i in range(1, 13)}
+        self.assertEqual(labels, expected)
+
+    def test_小键盘与主键区同高(self):
+        """小键盘占 y=1..5：Num 行与数字行同高，0 与空格键同高。"""
+        cells = [(y, h) for _l, _n, x, y, _w, h in report._KEY_CELLS if x >= 19]
+        self.assertEqual(min(y for y, _h in cells), 1)
+        self.assertEqual(max(y + h for y, h in cells), report.KB_ROWS)
+
+    def test_逐键数据只取指定日期(self):
+        self._write("keyboard_keys.csv",
+                    "schema_version,date,key,count\n"
+                    "1,2026-12-11,A,120\n1,2026-12-11,Space,300\n"
+                    "1,2026-12-11,A,5\n1,2026-12-10,A,999\n")
+        keys = report.load_day(self.dir, "2026-12-11")["keyboard"]["keys"]
+        self.assertEqual(keys, {"A": 125, "Space": 300})   # 同日多行累加，跨日不串
+
+    def test_布局外的键必须被列出来(self):
+        """数据里有、104 布局上没有的键（如 OEM_8）不能静默丢。"""
+        svg = report.build_keyboard_svg({"A": 10, "OEM_8": 3})
+        self.assertIn("布局外", svg)
+        self.assertIn("OEM_8 3", svg)
+
+    def test_无逐键数据时给提示(self):
+        svg = report.build_keyboard_svg({})
+        self.assertNotIn("<svg", svg)
+        self.assertIn("keyboard_keys.csv", svg)
+
+    def test_色阶门槛递增(self):
+        steps = report._kb_thresholds(1000)
+        self.assertEqual(steps, sorted(set(steps)))
+        self.assertTrue(all(step >= 2 for step in steps))
+        self.assertEqual(report._kb_level(0, steps), 0)      # 0 次是「没按」，不占色阶
+        self.assertEqual(report._kb_level(1000, steps), 3)   # 峰值落在最深一档
+        self.assertLess(report._kb_level(1, steps),
+                        report._kb_level(1000, steps))
+
+    def test_分桶关不影响键位图(self):
+        """键位图读 keyboard_keys.csv，与 bucket_enabled 无关。"""
+        self._write("keyboard_daily.csv", KB_DAILY)
+        self._write("keyboard_keys.csv", KB_KEYS)
+        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
+        self.assertIn("键盘键位", html)
+        self.assertIn("A · 120 次", html)                    # 悬停提示里有次数
+        self.assertIn("bucket_enabled", html)                # 柱状图仍是提示块
 
 
 if __name__ == "__main__":

@@ -2,8 +2,8 @@
 """分桶图表报告。
 
 职责：
-    读 data/ 里已落盘的四个 CSV，生成一份**单文件 HTML**，把 15 分钟桶画成
-    三分面柱状图：键盘按键 / 鼠标点击 / 光标位移。
+    读 data/ 里已落盘的五个 CSV，生成一份**单文件 HTML**：15 分钟桶的三分面
+    柱状图（键盘按键 / 鼠标点击 / 光标位移），以及下方的键盘键位热力图。
 
 硬约束：
     - **不采集、不写 data/**，纯读。可以在托盘运行时同时跑。
@@ -42,6 +42,7 @@ WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1          # 40
 
 KEYBOARD_DAILY = "keyboard_daily.csv"
 KEYBOARD_BUCKETS = "keyboard_buckets.csv"
+KEYBOARD_KEYS = "keyboard_keys.csv"
 MOUSE_DAILY = "mouse_daily.csv"
 MOUSE_BUCKETS = "mouse_buckets.csv"
 
@@ -113,7 +114,7 @@ def load_day(data_dir, date):
     day = {
         "date": date,
         "keyboard": {"press_total": None, "first_key": None, "last_key": None,
-                     "buckets": {}},
+                     "buckets": {}, "keys": {}},
         "mouse": {"click_total": None, "move_px": None, "screen_m": None,
                   "first_move": None, "last_move": None, "buckets": {}},
         "has_buckets": False,
@@ -134,6 +135,16 @@ def load_day(data_dir, date):
         count = _to_int(row.get("key_press"))
         if index is not None and count > 0:
             day["keyboard"]["buckets"][index] = count
+
+    # 逐键明细：键位热力图的唯一来源。同一键可能出现在多行（历史合并过），累加。
+    for row in _read_rows(os.path.join(data_dir, KEYBOARD_KEYS)):
+        if row.get("date") != date:
+            continue
+        name = (row.get("key") or "").strip()
+        count = _to_int(row.get("count"))
+        if name and count > 0:
+            keys = day["keyboard"]["keys"]
+            keys[name] = keys.get(name, 0) + count
 
     for row in _read_rows(os.path.join(data_dir, MOUSE_DAILY)):
         if row.get("date") != date:
@@ -382,6 +393,215 @@ def build_chart_svg(day):
 
 
 # --------------------------------------------------------------------------
+# 键盘键位热力图（104 键 ANSI 布局）
+# --------------------------------------------------------------------------
+# 每格：(标签, 数据键名, x, y, w, h)。单位是 1u（一个标准键宽），y 从 0 起。
+# 数据键名为 None 表示该物理键**采不到**：画虚框并说明原因，不按 0 处理。
+# 「采不到」与「没按」必须看得出来，否则你会以为那天没碰过小键盘。
+KB_UNITS = 23          # 主键区 15u + 间隔 0.5 + 导航 3u + 间隔 0.5 + 小键盘 4u
+KB_ROWS = 6            # 功能行 + 5 行主键区
+KB_OPACITY = (0.15, 0.32, 0.52, 0.75)
+
+_KEY_CELLS = (
+    # -- 功能行（y=0）：Esc、F1–F12 按四组分开，右侧是 PrtSc/Scroll/Pause --
+    ("Esc", "Esc", 0, 0, 1, 1),
+    ("F1", "F1", 1.5, 0, 1, 1), ("F2", "F2", 2.5, 0, 1, 1),
+    ("F3", "F3", 3.5, 0, 1, 1), ("F4", "F4", 4.5, 0, 1, 1),
+    ("F5", "F5", 5.5, 0, 1, 1), ("F6", "F6", 6.5, 0, 1, 1),
+    ("F7", "F7", 7.5, 0, 1, 1), ("F8", "F8", 8.5, 0, 1, 1),
+    ("F9", "F9", 9.5, 0, 1, 1), ("F10", "F10", 10.5, 0, 1, 1),
+    ("F11", "F11", 11.5, 0, 1, 1), ("F12", "F12", 12.5, 0, 1, 1),
+    ("PrtSc", "PrtSc", 15.5, 0, 1, 1), ("Scroll", "Scroll", 16.5, 0, 1, 1),
+    ("Pause", "Pause", 17.5, 0, 1, 1),
+    # -- 数字行（y=1）--
+    ("`", "`", 0, 1, 1, 1),
+    ("1", "1", 1, 1, 1, 1), ("2", "2", 2, 1, 1, 1), ("3", "3", 3, 1, 1, 1),
+    ("4", "4", 4, 1, 1, 1), ("5", "5", 5, 1, 1, 1), ("6", "6", 6, 1, 1, 1),
+    ("7", "7", 7, 1, 1, 1), ("8", "8", 8, 1, 1, 1), ("9", "9", 9, 1, 1, 1),
+    ("0", "0", 10, 1, 1, 1), ("-", "-", 11, 1, 1, 1), ("=", "=", 12, 1, 1, 1),
+    ("Backspace", "Backspace", 13, 1, 2, 1),
+    # -- 上排（y=2）--
+    ("Tab", "Tab", 0, 2, 1.5, 1),
+    ("Q", "Q", 1.5, 2, 1, 1), ("W", "W", 2.5, 2, 1, 1), ("E", "E", 3.5, 2, 1, 1),
+    ("R", "R", 4.5, 2, 1, 1), ("T", "T", 5.5, 2, 1, 1), ("Y", "Y", 6.5, 2, 1, 1),
+    ("U", "U", 7.5, 2, 1, 1), ("I", "I", 8.5, 2, 1, 1), ("O", "O", 9.5, 2, 1, 1),
+    ("P", "P", 10.5, 2, 1, 1), ("[", "[", 11.5, 2, 1, 1), ("]", "]", 12.5, 2, 1, 1),
+    ("\\", "\\", 13.5, 2, 1.5, 1),
+    # -- 中排（y=3）--
+    ("Caps", "Caps", 0, 3, 1.75, 1),
+    ("A", "A", 1.75, 3, 1, 1), ("S", "S", 2.75, 3, 1, 1), ("D", "D", 3.75, 3, 1, 1),
+    ("F", "F", 4.75, 3, 1, 1), ("G", "G", 5.75, 3, 1, 1), ("H", "H", 6.75, 3, 1, 1),
+    ("J", "J", 7.75, 3, 1, 1), ("K", "K", 8.75, 3, 1, 1), ("L", "L", 9.75, 3, 1, 1),
+    (";", ";", 10.75, 3, 1, 1), ("'", "'", 11.75, 3, 1, 1),
+    ("Enter", "Enter", 12.75, 3, 2.25, 1),
+    # -- 下排（y=4）--
+    ("LShift", "LShift", 0, 4, 2.25, 1),
+    ("Z", "Z", 2.25, 4, 1, 1), ("X", "X", 3.25, 4, 1, 1), ("C", "C", 4.25, 4, 1, 1),
+    ("V", "V", 5.25, 4, 1, 1), ("B", "B", 6.25, 4, 1, 1), ("N", "N", 7.25, 4, 1, 1),
+    ("M", "M", 8.25, 4, 1, 1), (",", ",", 9.25, 4, 1, 1), (".", ".", 10.25, 4, 1, 1),
+    ("/", "/", 11.25, 4, 1, 1),
+    ("RShift", "RShift", 12.25, 4, 2.75, 1),
+    # -- 底排（y=5）--
+    ("LCtrl", "LCtrl", 0, 5, 1.25, 1), ("LWin", "LWin", 1.25, 5, 1.25, 1),
+    ("LAlt", "LAlt", 2.5, 5, 1.25, 1), ("Space", "Space", 3.75, 5, 6.25, 1),
+    ("RAlt", "RAlt", 10, 5, 1.25, 1), ("RWin", "RWin", 11.25, 5, 1.25, 1),
+    ("Menu", "Menu", 12.5, 5, 1.25, 1), ("RCtrl", "RCtrl", 13.75, 5, 1.25, 1),
+    # -- 导航簇 --
+    ("Ins", "Ins", 15.5, 1, 1, 1), ("Home", "Home", 16.5, 1, 1, 1),
+    ("PgUp", "PgUp", 17.5, 1, 1, 1),
+    ("Del", "Del", 15.5, 2, 1, 1), ("End", "End", 16.5, 2, 1, 1),
+    ("PgDn", "PgDn", 17.5, 2, 1, 1),
+    ("↑", "Up", 16.5, 4, 1, 1),
+    ("←", "Left", 15.5, 5, 1, 1), ("↓", "Down", 16.5, 5, 1, 1),
+    ("→", "Right", 17.5, 5, 1, 1),
+    # -- 小键盘（x=19，占 y=1..5，与主键区五行等高）。--
+    # 注意：小键盘的 Num 行与「数字行」同高（y=1），不是与功能行同高。
+    # 五个运算符与 Enter 采不到，见 _KB_NOTES。
+    ("Num", "Num", 19, 1, 1, 1), ("/", None, 20, 1, 1, 1),
+    ("*", None, 21, 1, 1, 1), ("-", None, 22, 1, 1, 1),
+    ("7", "Num7", 19, 2, 1, 1), ("8", "Num8", 20, 2, 1, 1),
+    ("9", "Num9", 21, 2, 1, 1), ("+", None, 22, 2, 1, 2),
+    ("4", "Num4", 19, 3, 1, 1), ("5", "Num5", 20, 3, 1, 1),
+    ("6", "Num6", 21, 3, 1, 1),
+    ("1", "Num1", 19, 4, 1, 1), ("2", "Num2", 20, 4, 1, 1),
+    ("3", "Num3", 21, 4, 1, 1), ("Enter", None, 22, 4, 1, 2),
+    ("0", "Num0", 19, 5, 2, 1), (".", None, 21, 5, 1, 1),
+)
+
+# 采不到的格子的说明（按 标签+x+y 定位，因为同名的 "/" 与 "." 各出现两次）
+_KB_NOTES = {
+    ("/", 20, 1): "小键盘 /：VK 0x6F 不在采集白名单",
+    ("*", 21, 1): "小键盘 *：VK 0x6A 不在采集白名单",
+    ("-", 22, 1): "小键盘 -：VK 0x6D 不在采集白名单",
+    ("+", 22, 2): "小键盘 +：VK 0x6B 不在采集白名单",
+    (".", 21, 5): "小键盘 .：VK 0x6E 不在采集白名单",
+    ("Enter", 22, 4): "小键盘 Enter：与主 Enter 共用 VK 0x0D，无法区分",
+}
+
+# 布局里出现过的键名集合：用于找出「数据里有、布局上没有」的键
+_KB_NAMES = frozenset(name for _, name, _, _, _, _ in _KEY_CELLS if name)
+
+
+def _kb_thresholds(peak):
+    """色阶分界：按当日峰值的 5% / 20% / 50% 取整，去掉过小与重复的值。
+
+    用相对峰值而不是固定次数：每天按键量差一个量级，固定阈值会让低强度日
+    整片发灰、高强度日整片发红。图例把实际区间写出来，补偿这种相对性。
+    """
+    if peak <= 0:
+        return []
+    steps = []
+    for ratio in (0.05, 0.20, 0.50):
+        step = int(math.ceil(peak * ratio))
+        if step >= 2 and (not steps or step > steps[-1]):
+            steps.append(step)
+    return steps
+
+
+def _kb_ranges(steps):
+    """分界值 -> 图例区间 [(下界, 上界或 None)]，从 1 覆盖到无穷。"""
+    out, low = [], 1
+    for step in steps:
+        out.append((low, step - 1))
+        low = step
+    out.append((low, None))
+    return out
+
+
+def _kb_level(count, steps):
+    """次数 -> 档位下标（0 是「没按」，1 起是四档色阶）。"""
+    level = 0
+    for step in steps:
+        if count >= step:
+            level += 1
+    return min(level, len(KB_OPACITY) - 1)
+
+
+def _kb_range_label(low, high):
+    if high is None:
+        return "≥%d" % low
+    if high <= low:
+        return "%d" % low
+    return "%d–%d" % (low, high)
+
+
+def build_keyboard_svg(keys):
+    """104 键键位热力图。keys: {键名: 次数}。无逐键数据时返回提示块。
+
+    与分桶柱状图**互不依赖**：分桶关掉时柱状图是提示块，键位图照常出，
+    因为它读的是 keyboard_keys.csv，与 bucket_enabled 无关。
+    """
+    counts = {name: int(v) for name, v in (keys or {}).items() if int(v) > 0}
+    if not counts:
+        return ('<div class="notice">该日没有逐键数据'
+                '（<code>keyboard_keys.csv</code> 里没有这一天的记录）。</div>')
+
+    steps = _kb_thresholds(max(counts.values()))
+    u = PLOT_W / float(KB_UNITS)
+    height = int(round(KB_ROWS * u + 44))
+
+    out = ['<svg viewBox="0 0 %d %d" width="100%%" role="img" '
+           'xmlns="http://www.w3.org/2000/svg">' % (W, height)]
+    out.append('<title>键盘键位热力图</title>')
+
+    for label, name, cx, cy, cw, ch in _KEY_CELLS:
+        x, y = LEFT + cx * u + 1.0, cy * u + 1.0
+        w, h = cw * u - 2.0, ch * u - 2.0
+        rect = ('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3"'
+                % (x, y, w, h))
+        if name is None:
+            note = _KB_NOTES.get((label, cx, cy), "该键不在采集白名单")
+            out.append(rect + ' fill="none" stroke="var(--border)" '
+                       'stroke-dasharray="2 2"><title>%s</title></rect>'
+                       % _esc(note))
+            cls = "cap cap-off"
+        else:
+            count = counts.get(name, 0)
+            if count > 0:
+                level = _kb_level(count, steps)
+                out.append(rect + ' fill="var(--s1)" fill-opacity="%s">'
+                           '<title>%s · %d 次</title></rect>'
+                           % (KB_OPACITY[level], _esc(label), count))
+            else:
+                out.append(rect + ' fill="var(--card)" stroke="var(--border)" '
+                           'stroke-width="0.5"><title>%s · 未按</title></rect>'
+                           % _esc(label))
+            cls = "cap"
+        out.append('<text x="%.1f" y="%.1f" class="%s" fill="var(--fg)" '
+                   'text-anchor="middle" dominant-baseline="central">%s</text>'
+                   % (x + w / 2.0, y + h / 2.0, cls, _esc(label)))
+
+    # 图例：每档标出实际次数区间。相对峰值分档不加说明会误导。
+    legend_y = KB_ROWS * u + 20
+    cursor = LEFT
+    for index, (low, high) in enumerate(_kb_ranges(steps)):
+        out.append('<rect x="%.1f" y="%.1f" width="10" height="10" rx="2" '
+                   'fill="var(--s1)" fill-opacity="%s"/>'
+                   % (cursor, legend_y, KB_OPACITY[index]))
+        text = _kb_range_label(low, high)
+        out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
+                   'dominant-baseline="central">%s</text>'
+                   % (cursor + 15, legend_y + 5, _esc(text)))
+        cursor += 15 + 7 * len(text) + 18
+    out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
+               'dominant-baseline="central">次 · 虚线框＝采不到</text>'
+               % (cursor, legend_y + 5))
+
+    # 布局外的键：数据里有、104 布局上没有。不列出来就会静默丢掉。
+    extra = sorted((k for k in counts if k not in _KB_NAMES),
+                   key=lambda k: -counts[k])
+    if extra:
+        text = "、".join("%s %d" % (k, counts[k]) for k in extra[:8])
+        if len(extra) > 8:
+            text += " 等 %d 个" % len(extra)
+        out.append('<text x="%d" y="%d" class="cap-off" fill="var(--muted)">'
+                   '布局外：%s</text>' % (LEFT, int(legend_y + 26), _esc(text)))
+
+    out.append('</svg>')
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------
 # HTML
 # --------------------------------------------------------------------------
 _CSS = """
@@ -397,6 +617,9 @@ svg{display:block}
 .ax{font-size:11px}
 .empty{font-size:12px}
 .notice{color:var(--muted);font-size:13px;padding:16px 0}
+.cap{font-size:9px}
+.cap-off{font-size:8px}
+.sub{font-size:13px;font-weight:500;margin:30px 0 12px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
@@ -413,9 +636,11 @@ def render_html(day):
         "</head><body><div class=\"wrap\">"
         "<h1>%s</h1>"
         "%s"
+        "<h2 class=\"sub\">键盘键位</h2>%s"
         "</div></body></html>\n"
         % (_esc(day["date"]), _CSS % THEME_LIGHT, _CSS % THEME_DARK,
-           _esc(day["date"]), build_chart_svg(day))
+           _esc(day["date"]), build_chart_svg(day),
+           build_keyboard_svg(day["keyboard"]["keys"]))
     )
 
 
