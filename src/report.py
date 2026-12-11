@@ -53,10 +53,13 @@ REPORT_NAME = "report.html"
 # 三个面的配色（浅色 / 深色各一套；报告是独立文件，自带主题，不用宿主变量）
 THEME_LIGHT = {
     "bg": "#ffffff", "fg": "#1a1c22", "muted": "#6b7280", "border": "#e5e7eb",
+    # axis 比 border 重一档：轴线是读图定位用的，1.24:1 太淡（1.85:1）
+    "axis": "#b8bfc9",
     "card": "#f6f7f9", "s1": "#3b82f6", "s2": "#14b8a6", "s6": "#f59e0b",
 }
 THEME_DARK = {
     "bg": "#16181d", "fg": "#e8eaed", "muted": "#9aa0aa", "border": "#2c3038",
+    "axis": "#454d5a",
     "card": "#1e2128", "s1": "#60a5fa", "s2": "#2dd4bf", "s6": "#fbbf24",
 }
 
@@ -348,10 +351,10 @@ def build_chart_svg(day):
 
         out.append('<text x="%d" y="%d" class="pt" fill="var(--fg)">%s</text>'
                    % (LEFT, top - 10, _esc(title)))
-        out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--border)" '
-                   'stroke-width="0.5"/>' % (LEFT, base, W - RIGHT, base))
-        out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--border)" '
-                   'stroke-width="0.5" stroke-dasharray="3 3"/>'
+        out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
+                   'stroke-width="1"/>' % (LEFT, base, W - RIGHT, base))
+        out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
+                   'stroke-width="1" stroke-dasharray="3 3"/>'
                    % (LEFT, top, W - RIGHT, top))
         out.append('<text x="%d" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="end" dominant-baseline="central">0</text>'
@@ -615,7 +618,7 @@ _SW_ACTIVE = "color:var(--fg);border-color:var(--muted);background:var(--card)"
 
 _CSS = """
 :root{--bg:%(bg)s;--fg:%(fg)s;--muted:%(muted)s;--border:%(border)s;--card:%(card)s;
---s1:%(s1)s;--s2:%(s2)s;--s6:%(s6)s}
+--axis:%(axis)s;--s1:%(s1)s;--s2:%(s2)s;--s6:%(s6)s}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg)}
 /* 背景与内边距放在 .wrap：手动切主题时改的是 .wrap 上的变量，
@@ -649,7 +652,7 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:
 
 def _theme_vars(theme):
     """把一套主题压成 CSS 变量声明（供手动切换用）。"""
-    keys = ("bg", "fg", "muted", "border", "card", "s1", "s2", "s6")
+    keys = ("bg", "fg", "muted", "border", "axis", "card", "s1", "s2", "s6")
     return ";".join("--%s:%s" % (k, theme[k]) for k in keys)
 
 
