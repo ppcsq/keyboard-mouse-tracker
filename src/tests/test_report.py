@@ -212,6 +212,26 @@ class KeyboardTests(unittest.TestCase):
         expected |= {"F%d" % i for i in range(1, 13)}
         self.assertEqual(labels, expected)
 
+    def test_功能行四组且右端对齐(self):
+        """F1–F12 四个一组；F1 正对数字 2 的列；F12 右边缘落在 15u。
+
+        15u 是主键区右边缘（Backspace 右侧）。这条守"功能行整体缩在中间"
+        那类偏差——图的每一行对不齐时，缩略图上很难看出来。
+        """
+        fx = {label: (x, w) for label, _n, x, y, w, _h in report._KEY_CELLS
+              if y == 0 and label.startswith("F")}
+        self.assertEqual(len(fx), 12)
+        self.assertEqual(fx["F1"][0], 2)                       # 正对数字 2
+        self.assertEqual(fx["F12"][0] + fx["F12"][1], 15)      # 与主键区右边缘齐平
+        for left, right in (("F1", "F2"), ("F2", "F3"), ("F3", "F4"),
+                            ("F5", "F6"), ("F6", "F7"), ("F7", "F8"),
+                            ("F9", "F10"), ("F10", "F11"), ("F11", "F12")):
+            self.assertEqual(fx[right][0] - fx[left][0], 1,
+                             "%s 与 %s 未紧邻" % (left, right))
+        for left, right in (("F4", "F5"), ("F8", "F9")):
+            gap = fx[right][0] - (fx[left][0] + fx[left][1])
+            self.assertGreater(gap, 0.4, "%s 与 %s 之间应有组间距" % (left, right))
+
     def test_小键盘与主键区同高(self):
         """小键盘占 y=1..5：Num 行与数字行同高，0 与空格键同高。"""
         cells = [(y, h) for _l, _n, x, y, _w, h in report._KEY_CELLS if x >= 19]

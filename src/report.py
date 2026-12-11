@@ -404,14 +404,16 @@ KB_PAD = 2             # 键位图铺满整张画布，只留 2px；不迁就柱
 KB_OPACITY = (0.15, 0.32, 0.52, 0.75)
 
 _KEY_CELLS = (
-    # -- 功能行（y=0）：Esc、F1–F12 按四组分开，右侧是 PrtSc/Scroll/Pause --
+    # -- 功能行（y=0）：Esc + F1–F12 按 4 个一组，组间空 0.5u。
+    # F1 起于 2u、正对数字「2」的列；F12 右边缘落在 15u，与主键区右边缘
+    # （Backspace 右侧）对齐——两点都是真键盘的样子。
     ("Esc", "Esc", 0, 0, 1, 1),
-    ("F1", "F1", 1.5, 0, 1, 1), ("F2", "F2", 2.5, 0, 1, 1),
-    ("F3", "F3", 3.5, 0, 1, 1), ("F4", "F4", 4.5, 0, 1, 1),
-    ("F5", "F5", 5.5, 0, 1, 1), ("F6", "F6", 6.5, 0, 1, 1),
-    ("F7", "F7", 7.5, 0, 1, 1), ("F8", "F8", 8.5, 0, 1, 1),
-    ("F9", "F9", 9.5, 0, 1, 1), ("F10", "F10", 10.5, 0, 1, 1),
-    ("F11", "F11", 11.5, 0, 1, 1), ("F12", "F12", 12.5, 0, 1, 1),
+    ("F1", "F1", 2, 0, 1, 1), ("F2", "F2", 3, 0, 1, 1),
+    ("F3", "F3", 4, 0, 1, 1), ("F4", "F4", 5, 0, 1, 1),
+    ("F5", "F5", 6.5, 0, 1, 1), ("F6", "F6", 7.5, 0, 1, 1),
+    ("F7", "F7", 8.5, 0, 1, 1), ("F8", "F8", 9.5, 0, 1, 1),
+    ("F9", "F9", 11, 0, 1, 1), ("F10", "F10", 12, 0, 1, 1),
+    ("F11", "F11", 13, 0, 1, 1), ("F12", "F12", 14, 0, 1, 1),
     ("PrtSc", "PrtSc", 15.5, 0, 1, 1), ("Scroll", "Scroll", 16.5, 0, 1, 1),
     ("Pause", "Pause", 17.5, 0, 1, 1),
     # -- 数字行（y=1）--
@@ -565,8 +567,11 @@ def build_keyboard_svg(keys):
                            '<title>%s · %d 次</title></rect>'
                            % (KB_OPACITY[level], _esc(label), count))
             else:
-                out.append(rect + ' fill="var(--card)" stroke="var(--border)" '
-                           'stroke-width="0.5"><title>%s · 未按</title></rect>'
+                # 未按的键：--card 与背景太接近，单靠 --border 几乎看不见，
+                # 用 --muted 半透明描边把键帽轮廓提出来
+                out.append(rect + ' fill="var(--card)" stroke="var(--muted)" '
+                           'stroke-opacity="0.5" stroke-width="1">'
+                           '<title>%s · 未按</title></rect>'
                            % _esc(label))
             cls = "cap"
         out.append('<text x="%.1f" y="%.1f" class="%s" fill="var(--fg)" '
@@ -584,7 +589,7 @@ def build_keyboard_svg(keys):
         out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
                    'dominant-baseline="central">%s</text>'
                    % (cursor + 17, legend_y + 6, _esc(text)))
-        cursor += 17 + 7 * len(text) + 24
+        cursor += 17 + 9 * len(text) + 26
     out.append('<text x="%.1f" y="%.1f" class="ax" fill="var(--muted)" '
                'dominant-baseline="central">次 · 虚线框＝采不到</text>'
                % (cursor, legend_y + 6))
@@ -615,12 +620,12 @@ font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 .wrap{max-width:1560px;margin:0 auto}
 h1{font-size:16px;font-weight:500;margin:0 0 22px}
 svg{display:block}
-.pt{font-size:13px;font-weight:500}
-.ax{font-size:11px}
-.empty{font-size:12px}
-.notice{color:var(--muted);font-size:13px;padding:16px 0}
-.cap{font-size:13px}
-.cap-off{font-size:10px}
+.pt{font-size:17px;font-weight:500}
+.ax{font-size:15px}
+.empty{font-size:15px}
+.notice{color:var(--muted);font-size:15px;padding:16px 0}
+.cap{font-size:15px}
+.cap-off{font-size:12px}
 .sub{font-size:14px;font-weight:500;margin:34px 0 14px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
