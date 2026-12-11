@@ -192,13 +192,48 @@ def copy_src(out):
     return src_dst
 
 
+# 用目标解释器跑：marshal 格式不跨版本，构建机的 Python 读不了别的版本的 pyc
+_MANGLE = r'''
+import marshal, sys, types
+from pathlib import Path
+
+def mangle(code):
+    # 参数、cell/free 变量不能改：调用方用关键字参数、闭包按名字绑定。
+    # 只改函数体里的局部临时变量，它们不会被任何字符串引用。
+    keep = set(code.co_varnames[:code.co_argcount + code.co_kwonlyargcount])
+    keep |= set(code.co_cellvars) | set(code.co_freevars)
+    n = [0]
+    def new_name():
+        n[0] += 1
+        return "v%d" % n[0]
+    varnames = tuple(name if name in keep else new_name()
+                     for name in code.co_varnames)
+    consts = tuple(mangle(c) if isinstance(c, types.CodeType) else c
+                   for c in code.co_consts)
+    return code.replace(co_filename="<hidden>", co_varnames=varnames,
+                        co_consts=consts)
+
+root = Path(sys.argv[1])
+count = 0
+for path in root.rglob("*.pyc"):
+    data = path.read_bytes()
+    header, body = data[:16], data[16:]
+    path.write_bytes(header + marshal.dumps(mangle(marshal.loads(body))))
+    count += 1
+print(count)
+'''
+
+
 def build_pyc(py_dir, src_dst):
-    """编译成 .pyc 并删掉 .py，对方解压就看不到源码了。
+    """编译成 .pyc 并删掉 .py，再改写字节码：去 docstring / 去源码路径 / 局部变量改名。
 
     -b 让 .pyc 落在源码同目录；默认的 __pycache__ 布局在没有 .py 时无法 import。
+    -OO 去掉 docstring 与 assert，pyc 里的说明文字随之消失。
+    改写只碰局部变量名和 co_filename：属性名、方法名、字典键、模块路径大量以
+    字符串形式被引用，一动就炸。行号保留，否则 crash.txt 失去定位价值。
     pyc 不是加密，只是门槛：能挡住记事本，挡不住专门逆向的人。
     """
-    done = subprocess.run([str(py_dir / "python.exe"), "-m", "compileall",
+    done = subprocess.run([str(py_dir / "python.exe"), "-OO", "-m", "compileall",
                            "-b", "-q", str(src_dst)],
                           capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
@@ -209,8 +244,20 @@ def build_pyc(py_dir, src_dst):
         path.unlink()
     for path in src_dst.rglob("__pycache__"):
         shutil.rmtree(path, ignore_errors=True)
-    say("源码      : 编译成 %d 个 .pyc，.py 已移除"
-        % len(list(src_dst.rglob("*.pyc"))))
+
+    script = py_dir / "_mangle.py"
+    script.write_text(_MANGLE, encoding="utf-8")
+    try:
+        done = subprocess.run([str(py_dir / "python.exe"), str(script), str(src_dst)],
+                              capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+    finally:
+        script.unlink(missing_ok=True)
+    if done.returncode != 0:
+        say((done.stdout or "") + (done.stderr or ""))
+        fail("字节码改写失败")
+    say("源码      : 编译成 %d 个 .pyc（去 docstring/路径，局部变量改名）"
+        % int((done.stdout or "0").strip()))
 
 
 LAUNCHER = """@echo off
