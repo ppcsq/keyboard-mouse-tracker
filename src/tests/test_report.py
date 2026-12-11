@@ -77,26 +77,51 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(sum(day["keyboard"]["buckets"].values()), 1200)
         self.assertNotIn(999, day["keyboard"]["buckets"].values())
 
-    def test_横轴基准窗口是8点到16点(self):
-        """事件全落在 08:00–16:00 内时，横轴恰为 32 个桶，不随事件多少收缩。"""
+    def test_横轴基准窗口是8点到18点(self):
+        """事件全落在 08:00–18:00 内时，横轴恰为 40 个桶，不随事件多少收缩。"""
         self._write("keyboard_buckets.csv",
                     "schema_version,date,bucket_start,key_press\n"
                     "1,2026-12-11,09:00,400\n1,2026-12-11,14:30,300\n")
         day = report.load_day(self.dir, "2026-12-11")
-        self.assertEqual(report.trim_range(day), (32, 63))     # 08:00 – 15:45
-        self.assertEqual(report.WORK_BUCKETS, 32)
+        self.assertEqual(report.trim_range(day), (32, 71))     # 08:00 – 18:00
+        self.assertEqual(report.WORK_BUCKETS, 40)
+        self.assertEqual(report.window_labels((32, 71)), ("08:00", "18:00"))
 
     def test_横轴超出基准时向两侧扩展(self):
         self._full()                                            # 09:00 与 21:45
         day = report.load_day(self.dir, "2026-12-11")
-        self.assertEqual(report.trim_range(day), (32, 87))      # 仍从 08:00 起，右端扩到 21:45
+        self.assertEqual(report.trim_range(day), (32, 87))      # 08:00 – 22:00
+        self.assertEqual(report.window_labels((32, 87)), ("08:00", "22:00"))
 
-    def test_横轴早于8点时左端扩展(self):
+    def test_横轴右端向上取整到整点(self):
+        """末桶 18:30（覆盖到 18:45）-> 轴画到 19:00，不是 18:45。"""
+        self._write("keyboard_buckets.csv",
+                    "schema_version,date,bucket_start,key_press\n"
+                    "1,2026-12-11,09:00,400\n1,2026-12-11,18:30,300\n")
+        day = report.load_day(self.dir, "2026-12-11")
+        span = report.trim_range(day)
+        self.assertEqual(span, (32, 75))                        # 75 = 18:45 那一格
+        self.assertEqual(report.window_labels(span)[1], "19:00")
+
+    def test_横轴早于8点时左端向下取整(self):
         self._write("keyboard_buckets.csv",
                     "schema_version,date,bucket_start,key_press\n"
                     "1,2026-12-11,06:30,50\n")
         day = report.load_day(self.dir, "2026-12-11")
-        self.assertEqual(report.trim_range(day), (26, 63))      # 06:30 – 15:45
+        span = report.trim_range(day)
+        self.assertEqual(span, (24, 71))                        # 06:00 – 18:00
+        self.assertEqual(report.window_labels(span)[0], "06:00")
+
+    def test_横轴两端都落在整点(self):
+        """不变量：first 与 last+1 都是 4 的倍数，否则刻度标签会错位。"""
+        for label in ("00:15", "02:00", "06:30", "09:00", "18:30", "23:45"):
+            self._write("keyboard_buckets.csv",
+                        "schema_version,date,bucket_start,key_press\n"
+                        "1,2026-12-11,%s,10\n" % label)
+            day = report.load_day(self.dir, "2026-12-11")
+            first, last = report.trim_range(day)
+            self.assertEqual(first % 4, 0, label)
+            self.assertEqual((last + 1) % 4, 0, label)
 
     def test_横轴凌晨事件仍在窗口内(self):
         """事件全在基准之外时，窗口必须跨过基准把事件包进来，不能裁掉。"""
@@ -105,8 +130,7 @@ class ReportTests(unittest.TestCase):
                     "1,2026-12-11,02:00,50\n1,2026-12-11,02:30,20\n")
         day = report.load_day(self.dir, "2026-12-11")
         first, last = report.trim_range(day)
-        self.assertLessEqual(first, 8)                          # 02:00 的桶号
-        self.assertEqual(last, 63)
+        self.assertEqual((first, last), (8, 71))                # 02:00 – 18:00
         self.assertIn(8, range(first, last + 1))
 
     def test_无分桶时裁剪为空(self):

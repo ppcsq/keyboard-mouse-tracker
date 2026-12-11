@@ -13,9 +13,10 @@
     - **不 import platform_win**：米数由日表的 screen_m / move_px 反算比例。
 
 口径（与 CR-004 / CR-005 / CR-009 一致）：
-    - 横轴基准窗口 08:00–16:00（8 小时工作制，32 个桶）。实际首末事件超出时
-      向两侧扩展，**始终包含基准窗口**——这样同一天的图不会因为少一次点击
-      就整体缩放，跨日比对也有共同刻度。
+    - 横轴基准窗口 08:00–18:00。实际首末事件超出时向两侧扩展，**始终包含基准窗口**
+      ——这样同一天的图不会因为少一次点击就整体缩放，跨日比对也有共同刻度。
+    - **横轴两端必须落在整点上**：起点向下取整到整点，终点向上取整到整点。
+      例：末桶是 18:30 那一格（覆盖到 18:45）-> 轴画到 19:00，而不是 18:45。
     - 空桶不画 0 柱，留空白（未采集 ≠ 观测到 0）。
     - 分桶关时没有 *_buckets.csv，图表区显示提示，日汇总照常显示。
 """
@@ -25,15 +26,18 @@ import math
 import os
 
 BUCKET_MINUTES = 15
+BUCKETS_PER_HOUR = 60 // BUCKET_MINUTES          # 4
 BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
 
-# 横轴基准窗口：08:00 起 8 小时（32 个桶，桶号 32..63）
+# 横轴基准窗口：08:00–18:00（桶号 32..71，共 40 个桶）。
+# 08:00 是上班时间，18:00 是下班时间——两者都是整点，且跨度足以覆盖 8 小时工作
+# 加午休。窗口只保证"至少画到这里"，事件超出会扩展。
 WORK_START_HOUR = 8
-WORK_HOURS = 8
-WORK_START_BUCKET = WORK_START_HOUR * 60 // BUCKET_MINUTES                    # 32
-WORK_END_BUCKET = (WORK_START_HOUR + WORK_HOURS) * 60 // BUCKET_MINUTES - 1   # 63
-WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1                        # 32
-WORK_WINDOW_TEXT = "%02d:00–%02d:00" % (WORK_START_HOUR, WORK_START_HOUR + WORK_HOURS)
+WORK_END_HOUR = 18
+WORK_START_BUCKET = WORK_START_HOUR * 60 // BUCKET_MINUTES      # 32
+WORK_END_BUCKET = WORK_END_HOUR * 60 // BUCKET_MINUTES - 1      # 71
+WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1          # 40
+WORK_WINDOW_TEXT = "%02d:00–%02d:00" % (WORK_START_HOUR, WORK_END_HOUR)
 
 KEYBOARD_DAILY = "keyboard_daily.csv"
 KEYBOARD_BUCKETS = "keyboard_buckets.csv"
@@ -162,22 +166,48 @@ def load_day(data_dir, date):
     return day
 
 
-def trim_range(day):
-    """横轴区间 [first, last]（桶号）。无事件返回 None。
+def minutes_label(minutes):
+    """分钟数 -> "HH:MM"。24:00 保留为 "24:00"（轴右端可能就是它）。"""
+    return "%02d:%02d" % divmod(int(minutes), 60)
 
-    基准窗口 08:00–16:00（8 小时工作制）。取 `min(基准起点, 首个事件桶)` 与
-    `max(基准终点, 最后事件桶)`，因此：
-        - 事件全在 08:00–16:00 内 -> 恰为 32 个桶，图不随事件多少变形
-        - 事件超出任一侧 -> 该侧扩到事件处，另一侧仍是基准边界
+
+def _floor_hour(bucket):
+    """桶号 -> 它所在整点的桶号（向下取整）。例：26（06:30）-> 24（06:00）。"""
+    return (bucket // BUCKETS_PER_HOUR) * BUCKETS_PER_HOUR
+
+
+def _ceil_hour_end(bucket):
+    """桶号 -> 覆盖它所需的整点边界桶号（不含，向上取整）。
+
+    例：74（18:30，覆盖到 18:45）-> 76（19:00）；71（17:45，覆盖到 18:00）-> 72。
+    """
+    return ((bucket + BUCKETS_PER_HOUR) // BUCKETS_PER_HOUR) * BUCKETS_PER_HOUR
+
+
+def trim_range(day):
+    """横轴区间 [first, last]（桶号，两端都对齐到整点）。无事件返回 None。
+
+    基准窗口 08:00–18:00，取 `min(基准起点, 首个事件所在整点)` 与
+    `max(基准终点, 末个事件所需整点边界 - 1)`，因此：
+        - 事件全在 08:00–18:00 内 -> 恰 40 个桶，图不随事件多少变形
+        - 事件超出任一侧 -> 该侧扩到整点处，另一侧仍是基准边界
         - 事件完全落在基准之外（如凌晨）-> 窗口跨过基准，事件仍在图内
+    不变量：`first % 4 == 0` 且 `(last + 1) % 4 == 0`，即轴两端都是整点。
     """
     indexes = set(day["keyboard"]["buckets"])
     indexes.update(i for i, slot in day["mouse"]["buckets"].items()
                    if slot["click"] > 0 or slot["px"] > 0.0)
     if not indexes:
         return None
-    return (min(WORK_START_BUCKET, min(indexes)),
-            max(WORK_END_BUCKET, max(indexes)))
+    first = min(WORK_START_BUCKET, _floor_hour(min(indexes)))
+    last = max(WORK_END_BUCKET, _ceil_hour_end(max(indexes)) - 1)
+    return first, last
+
+
+def window_labels(span):
+    """区间 -> ("08:00", "18:00")：两端真实时刻（整点）。"""
+    return minutes_label(span[0] * BUCKET_MINUTES), \
+        minutes_label((span[1] + 1) * BUCKET_MINUTES)
 
 
 def move_meters(day, px):
@@ -206,13 +236,16 @@ def _fmt_value(value, unit):
     return "{:,.0f}".format(value)
 
 
-def _tick_step(count, max_labels=12):
-    """横轴刻度间隔（桶数）。只用 15 分 / 30 分 / 1 / 2 / 4 / 8 小时的整数倍，
-    保证标签落在整点或整半点上（4 个桶 = 1 小时）。"""
-    for step in (1, 2, 4, 8, 16, 32):
-        if count / float(step) <= max_labels:
-            return step
-    return 32
+def _tick_hours(hours, max_labels=13):
+    """横轴刻度（相对小时数，0..hours）。步长取 1 小时；超过 13 个刻度时取 2 小时。
+
+    两端必须有标签：末个刻度不是 hours 时补一个，这样轴右端一定写着真实时刻。
+    """
+    step = 1 if hours + 1 <= max_labels else 2
+    ticks = list(range(0, hours + 1, step))
+    if ticks[-1] != hours:
+        ticks.append(hours)
+    return ticks
 
 
 def _esc(text):
@@ -247,7 +280,6 @@ def build_chart_svg(day):
 
     first, last = span
     count = last - first + 1
-    step = _tick_step(count)
     panels = _panels(day)
     height = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP + XAXIS_H
 
@@ -298,18 +330,19 @@ def build_chart_svg(day):
                        % (x, y, bar_w, bar_h, color, _esc(tip)))
 
     axis_y = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP
-    for index in range(first, last + 1):
-        if index % step:                  # 按绝对桶号对齐，标签落在整点上
-            continue
-        cx = LEFT + (index - first) * band + band / 2.0
+    # 刻度画在整点的桶边界上（不是桶中心），两端正好是轴的左右边缘
+    hours = count // BUCKETS_PER_HOUR
+    base_hour = first * BUCKET_MINUTES // 60
+    for offset in _tick_hours(hours):
+        cx = LEFT + offset * BUCKETS_PER_HOUR * band
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="middle">%s</text>'
-                   % (cx, axis_y + 18, index_to_label(index)))
+                   % (cx, axis_y + 18, minutes_label((base_hour + offset) * 60)))
+    start_text, end_text = window_labels(span)
     out.append('<text x="%d" y="%d" class="ax" fill="var(--muted)" '
                'text-anchor="end">%s</text>'
                % (W - RIGHT, axis_y + 36,
-                  "%s – %s（%d 个桶）" % (index_to_label(first),
-                                         index_to_label(last), count)))
+                  "%s – %s（%d 个桶）" % (start_text, end_text, count)))
     out.append('</svg>')
     return "".join(out)
 
@@ -391,10 +424,10 @@ def render_html(day):
     if span is None:
         subtitle = "分桶未开启或当日无事件"
     else:
-        subtitle = ("横轴基准 %s（8 小时工作制），事件超出则自动扩展；"
+        start_text, end_text = window_labels(span)
+        subtitle = ("横轴基准 %s，事件超出则自动扩展，两端对齐整点；"
                     "当前 %s – %s，共 %d 个 15 分钟桶，空白处无事件" % (
-                        WORK_WINDOW_TEXT,
-                        index_to_label(span[0]), index_to_label(span[1]),
+                        WORK_WINDOW_TEXT, start_text, end_text,
                         span[1] - span[0] + 1))
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
