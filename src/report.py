@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""分桶图表报告（CR-005）。
+"""分桶图表报告（CR-005 / CR-010）。
 
 职责：
-    读 data/ 里已落盘的四个 CSV，生成一份**单文件 HTML**，把 96 个 15 分钟桶
-    画成三分面柱状图：键盘按键次数 / 鼠标点击次数 / 鼠标位移米数。
+    读 data/ 里已落盘的四个 CSV，生成一份**单文件 HTML**，把 15 分钟桶画成
+    三分面柱状图：键盘按键 / 鼠标点击 / 光标位移。
 
 硬约束：
     - **不采集、不写 data/**，纯读。可以在托盘运行时同时跑。
@@ -11,6 +11,8 @@
     - **不 import 模块代码**：只按 CSV 列名读，模块改内部结构不影响本文件
       （列名变了会读不到，但不会崩）。
     - **不 import platform_win**：米数由日表的 screen_m / move_px 反算比例。
+    - **正文只有日期与图**（CR-010）：口径说明、隐私声明、活跃时长卡片都撤掉，
+      日报每天看，重复的话就是噪音。
 
 口径（与 CR-004 / CR-005 / CR-009 一致）：
     - 横轴基准窗口 08:00–18:00。实际首末事件超出时向两侧扩展，**始终包含基准窗口**
@@ -37,7 +39,6 @@ WORK_END_HOUR = 18
 WORK_START_BUCKET = WORK_START_HOUR * 60 // BUCKET_MINUTES      # 32
 WORK_END_BUCKET = WORK_END_HOUR * 60 // BUCKET_MINUTES - 1      # 71
 WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1          # 40
-WORK_WINDOW_TEXT = "%02d:00–%02d:00" % (WORK_START_HOUR, WORK_END_HOUR)
 
 KEYBOARD_DAILY = "keyboard_daily.csv"
 KEYBOARD_BUCKETS = "keyboard_buckets.csv"
@@ -61,7 +62,7 @@ PLOT_W = W - LEFT - RIGHT
 PANEL_H = 96
 PANEL_GAP = 44
 TOP = 30
-XAXIS_H = 46
+XAXIS_H = 32
 
 
 # --------------------------------------------------------------------------
@@ -253,8 +254,23 @@ def _esc(text):
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def _total_text(value, unit):
+    """日总量后缀，拼进面板标题。None -> 空串（未采集，不显示 0）。"""
+    if value is None:
+        return ""
+    if unit == "米":
+        return " · %.1f 米" % float(value)
+    if unit == "px":
+        return " · {:,.0f} px".format(float(value))
+    return " · {:,.0f}".format(float(value))
+
+
 def _panels(day):
-    """三个面的数据。返回 [(标题, 单位, 颜色键, {桶号: 值}), ...]。"""
+    """三个面的数据。返回 [(标题, 单位, 颜色键, {桶号: 值}), ...]。
+
+    标题直接带日总量（"键盘按键 · 393"），省掉单独一排卡片：
+    总量与分布同一行读，不用来回对照。
+    """
     keyboard = {i: v for i, v in day["keyboard"]["buckets"].items() if v > 0}
     clicks = {i: s["click"] for i, s in day["mouse"]["buckets"].items() if s["click"] > 0}
     meters = {}
@@ -264,10 +280,11 @@ def _panels(day):
         value = move_meters(day, slot["px"])
         meters[i] = value if value is not None else slot["px"]
     unit = "米" if day["m_per_px"] is not None else "px"
+    meters_total = day["mouse"]["screen_m"] if unit == "米" else day["mouse"]["move_px"]
     return [
-        ("键盘 · 按键次数", "次", "s1", keyboard),
-        ("鼠标 · 点击次数", "次", "s2", clicks),
-        ("鼠标 · 位移", unit, "s6", meters),
+        ("键盘按键" + _total_text(day["keyboard"]["press_total"], "次"), "次", "s1", keyboard),
+        ("鼠标点击" + _total_text(day["mouse"]["click_total"], "次"), "次", "s2", clicks),
+        ("光标位移" + _total_text(meters_total, unit), unit, "s6", meters),
     ]
 
 def build_chart_svg(day):
@@ -296,8 +313,8 @@ def build_chart_svg(day):
         base = top + PANEL_H
         peak = _nice_max(max(data.values()) if data else 0.0)
 
-        out.append('<text x="%d" y="%d" class="pt" fill="var(--fg)">%s（%s）</text>'
-                   % (LEFT, top - 10, _esc(title), _esc(unit)))
+        out.append('<text x="%d" y="%d" class="pt" fill="var(--fg)">%s</text>'
+                   % (LEFT, top - 10, _esc(title)))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--border)" '
                    'stroke-width="0.5"/>' % (LEFT, base, W - RIGHT, base))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--border)" '
@@ -338,11 +355,6 @@ def build_chart_svg(day):
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="middle">%s</text>'
                    % (cx, axis_y + 18, minutes_label((base_hour + offset) * 60)))
-    start_text, end_text = window_labels(span)
-    out.append('<text x="%d" y="%d" class="ax" fill="var(--muted)" '
-               'text-anchor="end">%s</text>'
-               % (W - RIGHT, axis_y + 36,
-                  "%s – %s（%d 个桶）" % (start_text, end_text, count)))
     out.append('</svg>')
     return "".join(out)
 
@@ -354,96 +366,33 @@ _CSS = """
 :root{--bg:%(bg)s;--fg:%(fg)s;--muted:%(muted)s;--border:%(border)s;--card:%(card)s;
 --s1:%(s1)s;--s2:%(s2)s;--s6:%(s6)s}
 *{box-sizing:border-box}
-body{margin:0;padding:32px 24px 48px;background:var(--bg);color:var(--fg);
-font:14px/1.6 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
+body{margin:0;padding:28px 24px 36px;background:var(--bg);color:var(--fg);
+font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 .wrap{max-width:980px;margin:0 auto}
-h1{font-size:20px;font-weight:500;margin:0 0 4px}
-.sub{color:var(--muted);font-size:13px;margin:0 0 24px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:28px}
-.card{background:var(--card);border-radius:10px;padding:14px 16px}
-.card .k{color:var(--muted);font-size:12px;margin-bottom:4px}
-.card .v{font-size:22px;font-weight:500}
-.card .n{color:var(--muted);font-size:12px;margin-top:2px}
+h1{font-size:15px;font-weight:500;margin:0 0 20px}
 svg{display:block}
 .pt{font-size:13px;font-weight:500}
-.pu{font-size:12px}
 .ax{font-size:11px}
 .empty{font-size:12px}
-.notice{background:var(--card);border:0.5px solid var(--border);border-radius:10px;
-padding:20px;color:var(--muted);font-size:13px}
+.notice{color:var(--muted);font-size:13px;padding:16px 0}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
-footer{margin-top:32px;color:var(--muted);font-size:12px;line-height:1.7}
 """
 
 
-def _duration_text(bucket_count):
-    minutes = bucket_count * BUCKET_MINUTES
-    if minutes <= 0:
-        return "0 分钟"
-    hours, rest = divmod(minutes, 60)
-    if hours and rest:
-        return "%d 小时 %d 分" % (hours, rest)
-    if hours:
-        return "%d 小时" % hours
-    return "%d 分钟" % rest
-
-
-def _cards(day):
-    keyboard = day["keyboard"]
-    mouse = day["mouse"]
-    span = trim_range(day)
-    active = len(keyboard["buckets"])
-    cards = []
-
-    def add(key, value, note):
-        cards.append('<div class="card"><div class="k">%s</div>'
-                     '<div class="v">%s</div><div class="n">%s</div></div>'
-                     % (key, value, note))
-
-    total = keyboard["press_total"]
-    add("键盘按键", "N/A" if total is None else "{:,.0f}".format(total),
-        "首次 %s · 末次 %s" % (keyboard["first_key"] or "N/A", keyboard["last_key"] or "N/A"))
-    clicks = mouse["click_total"]
-    add("鼠标点击", "N/A" if clicks is None else "{:,.0f}".format(clicks),
-        "首次移动 %s" % (mouse["first_move"] or "N/A"))
-    meters = mouse["screen_m"]
-    add("光标行程", "N/A" if meters is None else "%.1f 米" % meters,
-        "手部距离为估算，仅供参考")
-    if span is None:
-        add("分桶", "未开启", "config.json → global.bucket_enabled")
-    else:
-        add("活跃时长", _duration_text(active),
-            "%d / 96 个桶有按键" % active)
-    return "".join(cards)
-
-
 def render_html(day):
-    light = _CSS % THEME_LIGHT
-    dark = _CSS % THEME_DARK
-    span = trim_range(day)
-    if span is None:
-        subtitle = "分桶未开启或当日无事件"
-    else:
-        start_text, end_text = window_labels(span)
-        subtitle = ("横轴基准 %s，事件超出则自动扩展，两端对齐整点；"
-                    "当前 %s – %s，共 %d 个 15 分钟桶，空白处无事件" % (
-                        WORK_WINDOW_TEXT, start_text, end_text,
-                        span[1] - span[0] + 1))
+    """只有日期 + 图。规则、说明、隐私声明都在 docs 里，不重复进日报。"""
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>input-tracker %s</title>"
+        "<title>%s</title>"
         "<style>%s</style>"
         "<style media=\"(prefers-color-scheme: dark)\">%s</style>"
         "</head><body><div class=\"wrap\">"
-        "<h1>输入行为 · %s</h1><p class=\"sub\">%s</p>"
-        "<div class=\"cards\">%s</div>"
+        "<h1>%s</h1>"
         "%s"
-        "<footer>数据来自本机 <code>data/</code>，不含内容、不含键序、不上传。<br>"
-        "15 分钟桶属于作息指纹（隐私等级：中），默认关闭，由你显式开启。</footer>"
         "</div></body></html>\n"
-        % (_esc(day["date"]), light, dark, _esc(day["date"]), _esc(subtitle),
-           _cards(day), build_chart_svg(day))
+        % (_esc(day["date"]), _CSS % THEME_LIGHT, _CSS % THEME_DARK,
+           _esc(day["date"]), build_chart_svg(day))
     )
 
 

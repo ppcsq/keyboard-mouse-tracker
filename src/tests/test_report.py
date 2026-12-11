@@ -165,7 +165,8 @@ class ReportTests(unittest.TestCase):
     def test_位移面无比例时退回px(self):
         self._write("mouse_buckets.csv", MS_BUCKETS)
         svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
-        self.assertIn("鼠标 · 位移（px）", svg)
+        self.assertIn("光标位移", svg)
+        self.assertIn(" px", svg)
 
     def test_分桶关时给提示不画图(self):
         self._write("keyboard_daily.csv", KB_DAILY)
@@ -195,7 +196,17 @@ class ReportTests(unittest.TestCase):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
         self.assertTrue(os.path.isfile(path))
         with open(path, "r", encoding="utf-8") as fh:
-            self.assertIn("输入行为", fh.read())
+            html = fh.read()
+        self.assertIn("2026-12-11", html)
+        self.assertIn("<svg", html)
+
+    def test_报告不含说明性废话(self):
+        """日报只有日期与图：卡片、副标题、footer 都不该出现。"""
+        self._full()
+        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
+        for noise in ('class="sub"', 'class="card', "<footer", "仅供参考",
+                      "作息指纹", "个桶有按键", "空白处无事件"):
+            self.assertNotIn(noise, html, noise)
 
     def test_无数据日不崩(self):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
