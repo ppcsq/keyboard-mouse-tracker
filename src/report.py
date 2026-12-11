@@ -70,7 +70,7 @@ PLOT_W = W - LEFT - RIGHT
 PANEL_H = 128
 PANEL_GAP = 70      # 面板间距：要容下上一面的「0」与下一面的标题
 TOP = 42          # 顶部留白要容下「标题 + 峰值刻度」两层，否则首面标题会被裁掉
-XAXIS_H = 32
+XAXIS_H = 38          # 容下「刻度线 6px + 文字」两层
 
 
 # --------------------------------------------------------------------------
@@ -390,9 +390,14 @@ def build_chart_svg(day):
     base_hour = first * BUCKET_MINUTES // 60
     for offset in _tick_hours(hours):
         cx = LEFT + offset * BUCKETS_PER_HOUR * band
+        # 刻度线：轴线往下探 6px 的一小段，只作定位参考。
+        # 不往上画成网格线——柱子的高度已经很明确了，竖线贯到顶只会挡柱子。
+        out.append('<line x1="%.1f" y1="%d" x2="%.1f" y2="%d" '
+                   'stroke="var(--axis)" stroke-width="1"/>'
+                   % (cx, axis_y, cx, axis_y + 6))
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="middle">%s</text>'
-                   % (cx, axis_y + 18, minutes_label((base_hour + offset) * 60)))
+                   % (cx, axis_y + 24, minutes_label((base_hour + offset) * 60)))
     out.append('</svg>')
     return "".join(out)
 
