@@ -45,7 +45,6 @@ except ImportError:
 
 DEFAULT_STATE_FLUSH_S = 30.0      # §8：state.json 30 s
 DEFAULT_TABLE_FLUSH_S = 600.0     # §8：daily.csv 10 min
-DEFAULT_WINDOW_MS = 500           # 系统双击窗口取不到时的兜底
 
 RAWINPUT_DEFERRED = (
     "high_precision 需要 platform_win/rawinput.py（未落地）；已降级为估算模式，"
@@ -104,7 +103,6 @@ class MouseModule:
             "dpi_is_estimate": True,
             "pointer_scale": 1.0,
             "high_precision": False,       # 需要 platform_win/rawinput.py
-            "double_click_window_ms": 0,   # 0 = 跟随系统 GetDoubleClickTime
             "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹，见 CR-004 §8）
             "bucket_minutes": 15,
             "flush_state_s": DEFAULT_STATE_FLUSH_S,
@@ -115,7 +113,7 @@ class MouseModule:
 
     def __init__(self, cfg=None, bus=None, clock=None, storage=None, platform_ctx=None,
                  data_dir=None, now_fn=None, cursor_fn=None, key_state_fn=None,
-                 screen=None, mono_fn=None, dbl_time_fn=None,
+                 screen=None, mono_fn=None,
                  state_flush_s=None, table_flush_s=None):
         self.cfg = dict(self.default_config())
         self.cfg.update(cfg or {})
@@ -128,10 +126,9 @@ class MouseModule:
 
         self._now = now_fn or self._clock_now
         self._mono = mono_fn or self._clock_mono
-        # 三个可注入的采集源：默认取 platform_win.win32（真实系统调用）
+        # 两个可注入的采集源：默认取 platform_win.win32（真实系统调用）
         self._read_cursor = cursor_fn or (win32.get_cursor_pos if win32 else _no_cursor)
         self._read_key = key_state_fn or (win32.get_async_key_state if win32 else _no_key)
-        self._dbl_time_fn = dbl_time_fn or (win32.get_double_click_time if win32 else _default_dbl_ms)
 
         self._screen = self._resolve_screen(screen)
         self._mm_per_px = (self._screen.mm_per_px if self._screen is not None
@@ -151,9 +148,6 @@ class MouseModule:
             state_flush_s if state_flush_s is not None else self.cfg.get("flush_state_s", 30)))
         self._table_interval = max(1.0, float(
             table_flush_s if table_flush_s is not None else self.cfg.get("flush_table_s", 600)))
-
-        self._window_s = None              # 首次点击时解析（避免构造期系统调用）
-        self._cfg_window_ms = int(self.cfg.get("double_click_window_ms", 0) or 0)
 
         self._lock = threading.RLock()
         self._today = {"move": metrics.new_move(), "click": metrics.new_click()}
@@ -200,10 +194,6 @@ class MouseModule:
     @property
     def effective_mode(self):
         return "poll"
-
-    @property
-    def double_click_window_s(self):
-        return self._window()
 
     # -- 生命周期 --------------------------------------------------------
     def start(self):
@@ -284,7 +274,7 @@ class MouseModule:
 
         if self._click_on:
             try:
-                self._scan_click(mono, bucket)
+                self._scan_click(bucket)
             except Exception as exc:       # 点击失败：不影响移动
                 self._click_fails += 1
                 self._click_state = "error"
@@ -313,7 +303,7 @@ class MouseModule:
         if dist > 0.0:
             self._dirty = True
 
-    def _scan_click(self, mono, bucket):
+    def _scan_click(self, bucket):
         """点击分支：5 次 GetAsyncKeyState + 纯比较。异常由 scan_once 捕获。
 
         状态用两个预分配缓冲 ping-pong：每帧原地写 cur，算完上升沿再与 prev 交换。
@@ -328,10 +318,9 @@ class MouseModule:
         self._states_cur, self._states_prev = prev, cur
         if not edges:
             return
-        window = self._window()
         today = self._today["click"]
         with self._lock:
-            hit = metrics.apply_clicks(today, edges, mono, window)
+            hit = metrics.apply_clicks(today, edges)
             if self._bucket_on:
                 self._bump_click(bucket, len(hit))
         self._dirty = True
@@ -346,7 +335,7 @@ class MouseModule:
         self._buckets_dirty = True
 
     def _bump_click(self, bucket, count):
-        """本帧点击累加到当前桶（调用方已持锁）。double 不是独立事件，不入桶。"""
+        """本帧点击累加到当前桶（调用方已持锁）。一次按下就是一格，不做单击/双击区分。"""
         slot = self._buckets.get(bucket)
         if slot is None:
             slot = metrics.new_bucket()
@@ -369,19 +358,6 @@ class MouseModule:
                 self._click_state = self._click_base
             if self._click_fails == 0:
                 self._click_error = None
-
-    def _window(self):
-        """双击窗口（秒）。0 配置 -> 跟随系统，只在第一次需要时解析并缓存。"""
-        if self._window_s is None:
-            if self._cfg_window_ms > 0:
-                self._window_s = max(0.0, self._cfg_window_ms / 1000.0)
-            else:
-                try:
-                    ms = int(self._dbl_time_fn())
-                except Exception:
-                    ms = 0
-                self._window_s = (ms if ms > 0 else DEFAULT_WINDOW_MS) / 1000.0
-        return self._window_s
 
     # -- 跨天 ------------------------------------------------------------
     def on_rollover(self, date):
@@ -655,7 +631,3 @@ def _no_cursor():
 
 def _no_key(_vk):
     return 0
-
-
-def _default_dbl_ms():
-    return DEFAULT_WINDOW_MS

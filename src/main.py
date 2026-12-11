@@ -98,7 +98,6 @@ def _fmt_mouse(snap):
         lines.append("今日 点击 %s 次（左 %s / 右 %s / 中 %s）"
                      % (_num(click.get("total")), _num(click.get("left")),
                         _num(click.get("right")), _num(click.get("middle"))))
-        lines.append("今日 双击 %s 次" % _num(click.get("double")))
     else:
         lines.append("今日 点击 未采集")
 

@@ -113,7 +113,7 @@ class BucketTests(unittest.TestCase):
 
 
 class ClickTests(unittest.TestCase):
-    """上升沿 + 双击状态机。"""
+    """上升沿计数，不区分单击/双击。"""
 
     def test_五键上升沿各计一次(self):
         click = metrics.new_click()
@@ -121,7 +121,7 @@ class ClickTests(unittest.TestCase):
         curr = [True] * 5
         edges = metrics.rising_edges(prev, curr)
         self.assertEqual(edges, [0, 1, 2, 3, 4])
-        metrics.apply_clicks(click, edges, 0.0, 0.5)
+        metrics.apply_clicks(click, edges)
         for name in metrics.CLICK_KEYS:
             self.assertEqual(click["counts"][name], 1)
         self.assertEqual(metrics.click_total(click), 5)
@@ -130,38 +130,28 @@ class ClickTests(unittest.TestCase):
         click = metrics.new_click()
         prev = [False] * 5
         frames = [[True] + [False] * 4] * 20      # 连续 20 帧按住左键
-        for i, curr in enumerate(frames):
+        for curr in frames:
             edges = metrics.rising_edges(prev, curr)
-            metrics.apply_clicks(click, edges, i * 0.031, 0.5)
+            metrics.apply_clicks(click, edges)
             prev = curr
         self.assertEqual(click["counts"]["left"], 1)
 
-    def test_双击判定(self):
+    def test_连击按次数累计(self):
+        """三击 = 3 次点击，没有额外字段（2026-12-11 删除单击/双击区分）。"""
         click = metrics.new_click()
-        metrics.apply_clicks(click, [0], 0.0, 0.5)
-        metrics.apply_clicks(click, [0], 0.2, 0.5)
-        self.assertEqual(click["counts"]["left"], 2)
-        self.assertEqual(click["double"], 1)
-        self.assertEqual(metrics.click_total(click), 2)   # double 不算独立事件
-
-    def test_三击只算一次(self):
-        click = metrics.new_click()
-        for moment in (0.0, 0.2, 0.4):
-            metrics.apply_clicks(click, [0], moment, 0.5)
+        for _ in range(3):
+            metrics.apply_clicks(click, [0])
         self.assertEqual(click["counts"]["left"], 3)
-        self.assertEqual(click["double"], 1)      # 不是 2
+        self.assertEqual(metrics.click_total(click), 3)
+        self.assertEqual(set(click), {"counts"})
 
-    def test_超出窗口不算双击(self):
+    def test_不同按键互不影响(self):
         click = metrics.new_click()
-        metrics.apply_clicks(click, [1], 0.0, 0.5)
-        metrics.apply_clicks(click, [1], 0.9, 0.5)
-        self.assertEqual(click["double"], 0)
-
-    def test_四击算两次双击(self):
-        click = metrics.new_click()
-        for moment in (0.0, 0.2, 0.4, 0.6):
-            metrics.apply_clicks(click, [2], moment, 0.5)
-        self.assertEqual(click["double"], 2)
+        metrics.apply_clicks(click, [0])
+        metrics.apply_clicks(click, [1])
+        self.assertEqual(click["counts"]["left"], 1)
+        self.assertEqual(click["counts"]["right"], 1)
+        self.assertEqual(click["counts"]["middle"], 0)
 
 
 class ConversionTests(unittest.TestCase):
@@ -184,14 +174,14 @@ class ConversionTests(unittest.TestCase):
 
 
 class PayloadTests(unittest.TestCase):
-    """§2.1 数据模型：14 列、click_total 派生、重启继承。"""
+    """§2.1 数据模型：13 列、click_total 派生、重启继承。"""
 
     def test_单表列完整(self):
         move = walk([(0, 0), (10, 0)])
         click = metrics.new_click()
-        metrics.apply_clicks(click, [0], 0.0, 0.5)
+        metrics.apply_clicks(click, [0])
         row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, True, True)
-        self.assertEqual(len(store.DAILY_FIELDS), 14)
+        self.assertEqual(len(store.DAILY_FIELDS), 13)
         self.assertEqual(list(row.keys()), store.DAILY_FIELDS)
         self.assertEqual(row["date"], "2026-12-10")
         self.assertEqual(row["move_px"], "10")
@@ -200,22 +190,22 @@ class PayloadTests(unittest.TestCase):
                                metrics.hand_meters_estimate(10, 1000, 1.0), places=6)
         self.assertEqual(row["first_move"], "09:00:00")
 
-    def test_click_total是五键之和且不含double(self):
+    def test_click_total是五键之和(self):
         move = walk([(0, 0), (10, 0)])
         click = metrics.new_click()
-        for moment in (0.0, 0.2, 0.4):            # 三击：left=3, double=1
-            metrics.apply_clicks(click, [0], moment, 0.5)
-        metrics.apply_clicks(click, [1], 0.5, 0.5)   # 右键 1
+        for _ in range(3):                        # 左键 3 次（连击不再额外统计）
+            metrics.apply_clicks(click, [0])
+        metrics.apply_clicks(click, [1])          # 右键 1
         row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, True, True)
         self.assertEqual(row["click_left"], 3)
         self.assertEqual(row["click_right"], 1)
-        self.assertEqual(row["click_double"], 1)
-        self.assertEqual(int(row["click_total"]), 4)  # 3+1，不含 double
+        self.assertEqual(int(row["click_total"]), 4)  # 3+1
+        self.assertNotIn("click_double", row)
 
     def test_分项关闭整组写空(self):
         move = walk([(0, 0), (10, 0)])
         click = metrics.new_click()
-        metrics.apply_clicks(click, [0], 0.0, 0.5)
+        metrics.apply_clicks(click, [0])
         row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, False, False)
         for column in store.MOVE_COLUMNS:
             self.assertEqual(row[column], "", "%s 应写空" % column)
@@ -236,17 +226,16 @@ class PayloadTests(unittest.TestCase):
 
         click = metrics.new_click()
         restored = metrics.click_from_payload({"left": 4, "right": 1, "middle": 0,
-                                               "x1": 0, "x2": 0, "double": 2})
+                                               "x1": 0, "x2": 0})
         metrics.merge_click(click, restored)
         self.assertEqual(click["counts"]["left"], 4)
-        self.assertEqual(click["double"], 2)
         self.assertEqual(metrics.click_total(click), 5)
 
     def test_空日判定(self):
         move = metrics.new_move()
         click = metrics.new_click()
         self.assertTrue(metrics.is_empty(move, click))
-        metrics.apply_clicks(click, [0], 0.0, 0.5)
+        metrics.apply_clicks(click, [0])
         self.assertFalse(metrics.is_empty(move, click))
 
     def test_视图字段集合(self):
@@ -258,10 +247,9 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(metrics.move_view(move, MM_PER_PX, 1000, 1.0, None)["buckets_active"],
                          None)
         click = metrics.new_click()
-        metrics.apply_clicks(click, [4], 0.0, 0.5)
+        metrics.apply_clicks(click, [4])
         cview = metrics.click_view(click)
-        self.assertEqual(set(cview), {"left", "right", "middle", "x1", "x2",
-                                      "double", "total"})
+        self.assertEqual(set(cview), {"left", "right", "middle", "x1", "x2", "total"})
         self.assertEqual(cview["total"], 1)
 
 

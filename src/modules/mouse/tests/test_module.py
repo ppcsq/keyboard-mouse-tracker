@@ -96,7 +96,7 @@ class ModuleTestBase(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     # -- 构造 ------------------------------------------------------------
-    def build(self, cfg=None, cursor=None, keys=None, screen=SCREEN, dbl=500,
+    def build(self, cfg=None, cursor=None, keys=None, screen=SCREEN,
               state_flush_s=30.0, table_flush_s=600.0):
         self.cursor = cursor if cursor is not None else self.cursor
         self.keys = keys if keys is not None else self.keys
@@ -106,7 +106,6 @@ class ModuleTestBase(unittest.TestCase):
             cfg=section, bus=None, clock=self.clock, storage=self.storage,
             platform_ctx=None, data_dir=self.dir,
             cursor_fn=self.cursor, key_state_fn=self.keys, screen=screen,
-            dbl_time_fn=lambda: dbl,
             state_flush_s=state_flush_s, table_flush_s=table_flush_s,
         )
         return self.module
@@ -149,7 +148,7 @@ class StructureTests(ModuleTestBase):
         self.assertEqual(set(snap["today"]["move"]),
                          {"move_px", "screen_m", "hand_m", "hand_mode", "buckets_active"})
         self.assertEqual(set(snap["today"]["click"]),
-                         {"left", "right", "middle", "x1", "x2", "double", "total"})
+                         {"left", "right", "middle", "x1", "x2", "total"})
         self.assertEqual(snap["today"]["click"]["total"], 0)
         self.assertIsNone(snap["today"]["move"]["buckets_active"])   # 分桶关 -> None
         self.assertNotIn("first_click", snap)
@@ -190,7 +189,7 @@ class StructureTests(ModuleTestBase):
         self.assertIsNotNone(origin)
         m = mouse_module.MouseModule(cfg={"enabled": False}, clock=self.clock,
                                      storage=self.storage, data_dir=self.dir,
-                                     screen=SCREEN, dbl_time_fn=lambda: 500,
+                                     screen=SCREEN,
                                      )
         self.assertIs(m._read_cursor, origin.get_cursor_pos)
         self.assertIs(m._read_key, origin.get_async_key_state)
@@ -211,7 +210,8 @@ class ClickAssemblyTests(ModuleTestBase):
         self.frames(20)
         self.assertEqual(m.snapshot()["today"]["click"]["left"], 1)
 
-    def test_双击与三击(self):
+    def test_连击按次数累计(self):
+        """三击 = 3 次点击：不再有单击/双击区分（2026-12-11 裁定）。"""
         m = self.build()
         for _ in range(3):
             self.keys.down = {0x01}
@@ -220,8 +220,8 @@ class ClickAssemblyTests(ModuleTestBase):
             self.frame(0.1)
         click = m.snapshot()["today"]["click"]
         self.assertEqual(click["left"], 3)
-        self.assertEqual(click["double"], 1)         # 三击只算一次
-        self.assertEqual(click["total"], 3)          # double 不重复计入
+        self.assertEqual(click["total"], 3)
+        self.assertNotIn("double", click)
 
     def test_侧键与中键分别计数(self):
         m = self.build()
@@ -234,7 +234,6 @@ class ClickAssemblyTests(ModuleTestBase):
         self.assertEqual(click["x1"], 1)
         self.assertEqual(click["x2"], 1)
         self.assertEqual(click["right"], 1)
-        self.assertEqual(click["double"], 0)
 
 
 class MoveAssemblyTests(ModuleTestBase):
@@ -369,13 +368,12 @@ class PersistenceTests(ModuleTestBase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(list(row.keys()), store.DAILY_FIELDS)
-        self.assertEqual(len(row), 14)
+        self.assertEqual(len(row), 13)
         self.assertEqual(row["date"], "2026-12-10")
         px = float(row["move_px"])
         self.assertAlmostEqual(float(row["screen_m"]), px * 600 / 2560 / 1000, places=6)
         self.assertEqual(int(row["click_total"]), 1)
         self.assertEqual(int(row["click_left"]), 1)
-        self.assertEqual(int(row["click_double"]), 0)
         self.assertGreater(float(row["hand_m"]), 0)
 
     def test_state里只有新字段(self):
@@ -386,7 +384,7 @@ class PersistenceTests(ModuleTestBase):
         self.assertEqual(set(payload["today"]["move"]),
                          {"move_px", "first_move", "last_move"})
         self.assertEqual(set(payload["today"]["click"]),
-                         {"left", "right", "middle", "x1", "x2", "double"})
+                         {"left", "right", "middle", "x1", "x2"})
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["date"], "2026-12-10")
         self.assertNotIn("session", payload, "只按日统计")
@@ -444,7 +442,7 @@ class PersistenceTests(ModuleTestBase):
             cfg={"poll_hz": 50}, bus=None, clock=self.clock, storage=self.storage,
             platform_ctx=None, data_dir=self.dir,
             cursor_fn=FakeCursor([(1000, 0), (1004, 0)]), key_state_fn=FakeKeys(),
-            screen=SCREEN, dbl_time_fn=lambda: 500,
+            screen=SCREEN,
         )
         second._restore()
         snap = second.snapshot()

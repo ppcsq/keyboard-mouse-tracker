@@ -2,7 +2,7 @@
 """mouse 模块落盘逻辑（对应 docs/20-mouse.md §4 / §8，CR-004 后的列集）。
 
 三个文件、两种频率：
-    data/mouse_daily.csv     一天一行，14 列（移动 + 点击合并），10 min + 跨天 + stop
+    data/mouse_daily.csv     一天一行，13 列（移动 + 点击合并），10 min + 跨天 + stop
     data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认关闭
     data/mouse_state.json    今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
 
@@ -22,12 +22,11 @@ DAILY_NAME = "mouse_daily.csv"
 BUCKET_NAME = "mouse_buckets.csv"
 STATE_NAME = "mouse_state.json"
 
-# §2.1：14 列。顺序即文件列序。
+# §2.1：13 列。顺序即文件列序。
 DAILY_FIELDS = [
     "schema_version", "date",
     "move_px", "screen_m", "hand_m",
     "click_total", "click_left", "click_right", "click_middle", "click_x1", "click_x2",
-    "click_double",
     "first_move", "last_move",
 ]
 
@@ -37,7 +36,7 @@ BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "click_total", "move_
 
 MOVE_COLUMNS = ("move_px", "screen_m", "hand_m", "first_move", "last_move")
 CLICK_COLUMNS = ("click_total", "click_left", "click_right", "click_middle",
-                 "click_x1", "click_x2", "click_double")
+                 "click_x1", "click_x2")
 
 
 # --------------------------------------------------------------------------
@@ -83,7 +82,7 @@ def fmt_px(value):
 # --------------------------------------------------------------------------
 def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
               move_on=True, click_on=True):
-    """组装一天的 14 列。分项关闭的一侧整组写空。"""
+    """组装一天的 13 列。分项关闭的一侧整组写空。"""
     row = {name: "" for name in DAILY_FIELDS}
     row["schema_version"] = SCHEMA_VERSION
     row["date"] = day
@@ -102,7 +101,6 @@ def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
         for name in metrics.CLICK_KEYS:
             row["click_" + name] = int(counts[name])
         row["click_total"] = int(metrics.click_total(click))
-        row["click_double"] = int(click["double"])
 
     return row
 

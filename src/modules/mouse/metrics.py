@@ -4,8 +4,9 @@
 单一事实来源:
     移动：move_px 是事实；screen_m / hand_m 由换算函数在落盘与 snapshot 时现算
           （"派生但冻结"——每行用它自己那天的屏幕与 DPI 算，不回算历史）。
-    点击：五键次数与 double 是事实；total 是五键之和（**不含 double**，double 是派生
-          不是独立事件），只在落盘与 snapshot 现算。
+    点击：五键次数是唯一事实；total 是五键之和，只在落盘与 snapshot 现算。
+          **不区分单击/双击**（2026-12-11 用户裁定）：一次按下就是一次点击，
+          Windows 语义上的双击只是两次相隔很短的按下，没有额外信息。
     分桶：15 分钟桶号由本地时间的 hour*60+minute 算（不用 timestamp()//900，非整
           15 分钟偏移的时区会错位）。与 keyboard 同算法，但**各自实现**，不跨模块 import。
 
@@ -103,16 +104,11 @@ def bucket_label(index, minutes=BUCKET_MINUTES):
 
 
 # --------------------------------------------------------------------------
-# 点击：上升沿 + 双击状态机
+# 点击：上升沿
 # --------------------------------------------------------------------------
 def new_click():
-    return {
-        "counts": {name: 0 for name in CLICK_KEYS},
-        "double": 0,
-        # -- 双击配对状态（不落盘）--
-        "armed": {name: False for name in CLICK_KEYS},
-        "last_down": {name: None for name in CLICK_KEYS},
-    }
+    """五键计数。不区分单击/双击，没有配对状态。"""
+    return {"counts": {name: 0 for name in CLICK_KEYS}}
 
 
 def rising_edges(prev_states, curr_states):
@@ -120,28 +116,13 @@ def rising_edges(prev_states, curr_states):
     return [i for i, down in enumerate(curr_states) if down and not prev_states[i]]
 
 
-def apply_clicks(click, indexes, mono_ts, window_s):
-    """记一次（或多次）按下。只维护内存计数，返回本次命中的键名列表。
-
-    双击状态机（`armed`）保证**三击只计 1 次 double**：
-        第 1 击：armed=False -> armed=True
-        第 2 击：armed=True 且间隔在窗口内 -> double+1，armed=False
-        第 3 击：armed=False -> armed=True（不再 +1）
-    """
+def apply_clicks(click, indexes):
+    """记一次（或多次）按下。只维护内存计数，返回本次命中的键名列表。"""
     hit = []
     for idx in indexes:
         name = CLICK_KEYS[idx]
         click["counts"][name] += 1
         hit.append(name)
-
-        last = click["last_down"].get(name)
-        if click["armed"].get(name) and last is not None and \
-                0.0 <= (mono_ts - last) < window_s:
-            click["double"] += 1
-            click["armed"][name] = False
-        else:
-            click["armed"][name] = True
-        click["last_down"][name] = mono_ts
     return hit
 
 
@@ -164,7 +145,7 @@ def hand_meters_estimate(move_px, mouse_dpi, pointer_scale=1.0):
 
 
 def click_total(click):
-    """五键之和（派生值；不含 double——double 由点击序列派生，不是独立事件）。"""
+    """五键之和（派生值，不是独立事件）。"""
     return sum(int(v) for v in click["counts"].values())
 
 
@@ -199,7 +180,6 @@ def move_view(move, mm_per_px, mouse_dpi, pointer_scale, buckets_active):
 def click_view(click):
     """snapshot.today.click。"""
     view = {name: int(click["counts"][name]) for name in CLICK_KEYS}
-    view["double"] = int(click["double"])
     view["total"] = click_total(click)
     return view
 
@@ -214,9 +194,7 @@ def move_payload(move):
 
 
 def click_payload(click):
-    payload = {name: int(click["counts"][name]) for name in CLICK_KEYS}
-    payload["double"] = int(click["double"])
-    return payload
+    return {name: int(click["counts"][name]) for name in CLICK_KEYS}
 
 
 def move_from_payload(payload):
@@ -233,7 +211,6 @@ def click_from_payload(payload):
         return click
     for name in CLICK_KEYS:
         click["counts"][name] = int(payload.get(name) or 0)
-    click["double"] = int(payload.get("double") or 0)
     return click
 
 
@@ -255,7 +232,6 @@ def merge_move(base, extra):
 def merge_click(base, extra):
     for name in CLICK_KEYS:
         base["counts"][name] += int(extra["counts"].get(name) or 0)
-    base["double"] += int(extra.get("double") or 0)
     return base
 
 
@@ -269,7 +245,7 @@ def reset_move(move):
 
 
 def reset_click(click):
-    """跨天清零：双击配对状态一并清空，避免跨零点凑成一次双击。"""
+    """跨天清零：五键计数归零。"""
     click.clear()
     click.update(new_click())
     return click
