@@ -241,9 +241,9 @@ README = """input-tracker - 键鼠行为统计（Windows 免安装）
 
 目录说明
     app\\data\\         采集结果
-    app\\logs\\         运行日志，出问题先看这里
     app\\reports\\      图表 HTML
     app\\diagnostics.txt 最近一次诊断结果
+    app\\crash.txt      崩溃记录，正常运行时为空
     app\\config.json    配置，程序退出时才写完整
 
 不需要联网，不写注册表，不装服务，不申请管理员权限。
@@ -389,17 +389,18 @@ def report_size(out, slim):
 
 
 def clean_runtime(out):
-    """自检会建出 data/ logs/，分发物要停在"还没人用过"的状态。"""
+    """自检会建出 data/ 和 crash.txt，分发物要停在"还没人用过"的状态。"""
     removed = []
     for rel in ("app/data", "app/logs", "app/reports"):
         path = out / rel
         if path.exists():
             shutil.rmtree(path)
             removed.append(rel)
-    cfg = out / "app" / "config.json"
-    if cfg.exists():
-        cfg.unlink()
-        removed.append("app/config.json")
+    for rel in ("app/config.json", "app/crash.txt"):
+        path = out / rel
+        if path.exists():
+            path.unlink()
+            removed.append(rel)
     say("清理      : %s" % (", ".join(removed) if removed else "无残留"))
 
 

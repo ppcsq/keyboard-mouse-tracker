@@ -17,7 +17,6 @@ if HERE not in sys.path:
 
 ROOT = os.path.dirname(HERE)
 DATA_DIR = os.path.join(ROOT, "data")
-LOG_DIR = os.path.join(ROOT, "logs")
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 REPORTS_DIR = os.path.join(ROOT, "reports")
 
@@ -595,7 +594,7 @@ def _notify_already_running():
 
 
 def main():
-    logger = setup_logging("info", LOG_DIR)
+    logger = setup_logging("info")
     cfg = Config.load(CONFIG_PATH, logger)
 
     handle = None
@@ -633,8 +632,7 @@ def _enable_faulthandler():
     """
     import faulthandler
     try:
-        os.makedirs(LOG_DIR, exist_ok=True)
-        handle = open(os.path.join(LOG_DIR, "crash.log"), "a",
+        handle = open(os.path.join(ROOT, "crash.txt"), "a",
                       encoding="utf-8", buffering=1)
     except OSError:
         return None
@@ -652,19 +650,24 @@ def _run():
     """兜住主线程、子线程和原生崩溃：pythonw 下异常会静默消失。"""
     global _CRASH_HANDLE
     _CRASH_HANDLE = _enable_faulthandler()
-    logger = setup_logging("info", LOG_DIR)
+    setup_logging("info")
 
-    def on_uncaught(exc_type, exc, tb):
-        logger.error("未捕获异常", exc_info=(exc_type, exc, tb))
+    def record_crash(exc_type, exc, tb):
+        if _CRASH_HANDLE is None:
+            return
+        import traceback
+        _CRASH_HANDLE.write("\n=== %s ===\n" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        traceback.print_exception(exc_type, exc, tb, file=_CRASH_HANDLE)
+        _CRASH_HANDLE.flush()
 
-    sys.excepthook = on_uncaught
-    threading.excepthook = lambda a: on_uncaught(a.exc_type, a.exc_value, a.exc_traceback)
+    sys.excepthook = record_crash
+    threading.excepthook = lambda a: record_crash(a.exc_type, a.exc_value, a.exc_traceback)
     try:
         return main()
     except SystemExit:
         raise
     except BaseException:
-        logger.exception("主循环异常退出")
+        record_crash(*sys.exc_info())
         return 1
 
 
