@@ -1,27 +1,7 @@
 # -*- coding: utf-8 -*-
-"""input-tracker 唯一入口（架构 §2、§4、§10）。
+"""input-tracker 唯一入口：装配、模块生命周期、托盘、诊断。
 
-职责：
-    1. 装配：日志、配置、事件总线、时钟、存储、平台上下文
-    2. 加载模块：按注册表惰性导入，缺失的模块跳过并告警，不得阻断启动
-    3. 生命周期：start / stop / 暂停 / 恢复 / 跨天广播
-    4. 托盘：把各模块 snapshot 转成统一文本模型交给 ui/tray.py
-    5. 诊断：托盘菜单「诊断信息」→ 写 diagnostics.txt 并打开
-
-**本文件不提供命令行**（2026-12-11 决定）。所有功能都在托盘菜单里：
-查看图表、打开数据目录、分时段统计、诊断信息、暂停、退出。同一件事只留
-一个入口——多一条 `--report` 就多一处"文档写的和实际点的不一致"的可能。
-
-原来那批开关的归属：
-
-    --report  ->  菜单「查看图表」（原来生成的还是同一份 report.html）
-    --probe   ->  菜单「诊断信息」（结构化的体检结果，比控制台输出更好读）
-    --test    ->  删。单元测试是开发工具，用户不需要在自己的电脑上跑
-    --once    ->  删。打印 JSON 快照，只对开发有用
-    --rawinput->  删。要移动鼠标配合，菜单做不了，且手部距离默认关闭
-    --no-tray ->  删。托盘不可用时程序自己会降级成无界面运行
-
-开发时跑测试：`python -m unittest discover src/tests`，不经过本文件。
+没有命令行，所有功能都在托盘菜单里。测试用 `python -m unittest` 跑。
 """
 
 import ctypes
@@ -45,9 +25,7 @@ from core import (Clock, Config, EventBus, Storage, setup_logging)         # noq
 from core.errors import normalize_state                                     # noqa: E402
 from platform_win import PlatformContext, probe_screen                      # noqa: E402
 
-# 模块注册表：新增模块只改这里，main 与 UI 不改
-# 鼠标只有一个实现（mouse，移动 + 点击合并）。旧的 mouse_click 已于 2026-12-11 归档，
-# 代码保留在 src/modules/mouse_click/ 但不再加载——两套同时跑会各轮询一遍鼠标按键。
+# 新增模块只改这里，main 与 UI 不用动
 MODULE_REGISTRY = (
     ("mouse", "modules.mouse.module", "MouseModule"),
     ("keyboard", "modules.keyboard.module", "KeyboardModule"),
@@ -84,10 +62,7 @@ def _section(title, lines, state):
 
 
 def _fmt_mouse(snap):
-    """合并后的 mouse 模块（移动 + 点击），对应 docs/20-mouse.md §6。
-
-    只按日统计：不再有「本次开机」段，也不显示「活跃」（2026-12-11 用户裁定）。
-    """
+    """对应 docs/20-mouse.md §6。"""
     today = snap.get("today") or {}
     move = today.get("move")
     click = today.get("click")
@@ -176,8 +151,7 @@ class App:
 
             defaults = cls.default_config()
             section = self.cfg.register_module(name, defaults)
-            # 分时段统计是全局开关：注入到模块 cfg，但不写回 config.json
-            # （模块仍只读自己的 section，config.json 里只有 global 一份开关）
+            # 分时段统计是全局开关，注入到模块 cfg 但不落盘（config.json 只有 global 一份）
             module_cfg = dict(section)
             for key in ("bucket_enabled", "bucket_minutes"):
                 if key in self.cfg.global_section:
@@ -195,8 +169,7 @@ class App:
             self._order.append(name)
             self.logger.info("模块 %s 已装配（%s）", name, self._describe_defaults(section))
 
-        # 手部距离依赖 Raw Input：只在 mouse.high_precision 开启时建，注入平台上下文。
-        # 模块只读 platform_ctx.rawinput，符合"模块不得自行安装钩子"的约束。
+        # 手部距离依赖 Raw Input，只在开启时建；模块只读 platform_ctx.rawinput
         if self.cfg.section("mouse").get("high_precision", False):
             from platform_win import RawInputSource
             self.rawinput = RawInputSource()
@@ -259,7 +232,7 @@ class App:
             if not self._paused:
                 return
             if self.rawinput is not None and not self.rawinput.started:
-                # 暂停态启动时跳过了 rawinput，恢复时补上；失败由模块自行降级
+                # 暂停态启动时跳过了 rawinput，这里补上
                 self.rawinput.start()
             for name in self._order:
                 try:
@@ -276,7 +249,7 @@ class App:
 
     # -- 跨天 ------------------------------------------------------------
     def check_rollover(self):
-        """发布 day.rollover。模块自身也有兜底自检，这里是精确入口。"""
+        """跨天时发布 day.rollover。"""
         today = self.clock.today()
         if today == self._day:
             return False
@@ -320,10 +293,7 @@ class App:
 
     # -- 设置 ------------------------------------------------------------
     def settings_model(self):
-        """托盘可操作的配置项。tray **只按 type 渲染**，不认识任何字段名。
-
-        新增一项只改这里：bool -> 勾选菜单；choice -> 单选子菜单。
-        """
+        """托盘可操作的配置项。tray 只按 type 渲染，不认识字段名。"""
         return [
             {"key": "global.bucket_enabled",
              "label": "分时段统计",
@@ -339,11 +309,7 @@ class App:
         raise KeyError("未知设置项: %s" % key)
 
     def set_bucket_enabled(self, enabled):
-        """切换分时段统计：写配置 + 让已装配模块立即生效。
-
-        不重启模块：两个模块都支持中途切换（keyboard 用 property 每次读 cfg，
-        mouse 用 `apply_bucket` 重算缓存）。暂停中只写配置，恢复后自然生效。
-        """
+        """写配置并让已装配模块立即生效，不重启模块。"""
         enabled = bool(enabled)
         self.cfg.set_global("bucket_enabled", enabled)
         _safe_save(self.cfg, self.logger)
@@ -455,12 +421,7 @@ class App:
 
     # -- 诊断 ------------------------------------------------------------
     def diagnostics(self):
-        """原 `--probe` 命令的体检内容，改成托盘点一下。
-
-        为什么留着：报表出现「未采集 / N/A」时，第一件事是确认屏幕换换算出来
-        没有、模块到底装上了没有、Raw Input 是关着还是挂了。这些日志里不记，
-        只能现场问一次。写成文件而不是弹窗，是方便对方整段发过来。
-        """
+        """确认屏幕换算、模块状态、Raw Input、今日数值、分桶自检。"""
         lines = ["input-tracker 诊断",
                  "时间      : %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                  ""]
@@ -584,11 +545,7 @@ def _as_number(value):
 
 
 def _bucket_consistency(storage, day):
-    """分桶之和 vs 日表总量，返回 (已核对的面, [(面, 桶和, 日表值)])。
-
-    分桶默认关，没有 *_buckets.csv 不是错误，只报"未核对"。
-    只读，不改任何文件。
-    """
+    """分桶之和 vs 日表总量，返回 (已核对的面, [(面, 桶和, 日表值)])。只读。"""
     def rows(name):
         return [r for r in storage.read_csv(storage.path(name)) if r.get("date") == day]
 
@@ -630,7 +587,6 @@ def _fmt_number(value):
 
 
 def _notify_already_running():
-    """没有控制台了，静默退出会被当成"双击没反应"。给一个原生提示框。"""
     text = "input-tracker 已经在运行，请查看托盘区图标。"
     try:
         ctypes.windll.user32.MessageBoxW(None, text, "input-tracker", 0x40)
@@ -658,7 +614,7 @@ def main():
         try:
             from ui import tray as tray_mod
             if not tray_mod.available():
-                # 托盘不可用不阻断采集：降级成无界面，日志里留证据
+                # 托盘不可用不阻断采集
                 logger.warning("托盘不可用（%r），改为无界面运行", tray_mod.import_error())
                 app.run_headless()
             else:
@@ -671,9 +627,8 @@ def main():
 
 
 def _enable_faulthandler():
-    """原生崩溃（访问违例、GDI 句柄耗尽、DLL 卸载）不走 excepthook。
+    """原生崩溃不走 excepthook，只有 faulthandler 能写出线程栈。
 
-    只有 faulthandler 能在进程被内核干掉前把各线程栈写出来，否则又是"什么都没发生"。
     返回的文件对象必须一直持有，被 GC 回收就等于关掉了。
     """
     import faulthandler
@@ -694,10 +649,7 @@ _CRASH_HANDLE = None
 
 
 def _run():
-    """pythonw 没有控制台，未捕获异常会让进程静默消失、日志里一个字都没有。
-
-    所以入口必须自己兜住：主线程异常、子线程异常、原生崩溃，全部落盘。
-    """
+    """兜住主线程、子线程和原生崩溃：pythonw 下异常会静默消失。"""
     global _CRASH_HANDLE
     _CRASH_HANDLE = _enable_faulthandler()
     logger = setup_logging("info", LOG_DIR)

@@ -349,7 +349,7 @@ def build_chart_svg(day):
         base = top + PANEL_H
         peak = _nice_max(max(data.values()) if data else 0.0)
 
-        # 标题离面板再让开一点：峰值刻度就在顶线上，原来只差 4px
+        # 峰值刻度在顶线上，标题要再让开
         out.append('<text x="%d" y="%d" class="pt" fill="var(--fg)">%s</text>'
                    % (LEFT, top - 22, _esc(title)))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
@@ -664,7 +664,7 @@ svg{display:block}
 .kb text{pointer-events:none}
 .cap{font-size:15px}
 .cap-off{font-size:12px}
-/* 键盘图紧接柱状图，两者之间只靠这一处间距；原来由 h2 的 margin 提供 */
+/* 键盘图与柱状图之间唯一的间距 */
 .kb{display:block;margin-top:64px}
 /* 图注：放图下方、居中、用 --muted。图上方的标题会被误读成"下一节的开头"，
    放下方才是"这张图叫什么"；弱化颜色让它不与图争视线 */

@@ -466,10 +466,7 @@ class MouseModule:
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """架构 §6.2 四字段 + 嵌套 today + 两项首末次时间（移动）。
-
-        只按日统计，**没有"本次开机"累计**（2026-12-11 用户裁定：去掉 session）。
-        """
+        """只按日统计。"""
         with self._lock:
             move_on = self._move_on
             click_on = self._click_on
@@ -586,11 +583,10 @@ class MouseModule:
             self._restore_buckets()
 
     def _restore_buckets(self):
-        """把该日已落盘的分桶读回内存（2026-12-11 修）。
+        """把该日已落盘的桶读回内存。
 
-        没有这一步，`upsert_buckets` 的"整日块覆盖"会在进程重启后的第一次
-        flush 里把当天此前的桶全部抹掉——日表总量是继承来的，桶却从 0 开始，
-        图表会静默少画大半天。
+        不读回的话，`upsert_buckets` 的整日覆盖会在重启后第一次 flush 时
+        抹掉当天此前的桶。
         """
         if not self._bucket_on:
             return

@@ -1,19 +1,9 @@
 # -*- coding: utf-8 -*-
-"""托盘 UI（架构 §3：只读 snapshot，不做任何采集）。
-
-职责边界：
-    - 本文件**只做渲染**，不认识任何模块字段。
-    - main 传入一个 provider()，返回统一文本模型；tray 渲染它。
-      这样新增模块不需要改 UI，避免 UI 与模块耦合。
+"""托盘 UI。只做渲染，不认识任何模块字段。
 
 provider() 返回：
-    {
-      "tooltip": str,                         # 悬停提示，尽量短（Windows 约 127 字符上限）
-      "sections": [                           # 顺序即展示顺序
-          {"title": str, "lines": [str, ...], "state": "ok|degraded|disabled|error"},
-      ],
-      "paused": bool,
-    }
+    {"tooltip": str, "sections": [{"title", "lines", "state"}], "paused": bool,
+     "settings": [{"key", "label", "type", "value"}]}
 """
 
 import threading
@@ -40,15 +30,7 @@ def import_error():
 
 
 def _make_icon(paused=False):
-    """运行时绘制图标，不依赖外部图片资源（分发时少一个易丢的文件）。
-
-    画的是「键盘 + 鼠标」两件设备，不是鼠标指针——本程序同时采集两者，
-    用一个光标箭头会被读成"只监控鼠标"。
-
-    取舍：托盘实际显示 16×16，画布 64×64 缩到 1/4 后只剩轮廓。所以两件设备
-    的**形态差异**比细节重要——键盘宽扁带格、鼠标竖长带中缝，缩小后仍能分出
-    左宽右窄两块，不会糊成一团。键帽也只能画 3 行，再多就成一片深色。
-    """
+    """画键盘 + 鼠标两件设备。托盘只显示 16×16，所以画形态差异而非细节。"""
     img = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
@@ -120,12 +102,7 @@ class TrayApp:
 
     # -- 刷新 ------------------------------------------------------------
     def refresh(self):
-        """由 main 的 ticker 周期调用。不得抛异常打断 ticker。
-
-        仅在显示内容真正变化时才重建菜单与图标：pystray 在 Windows 上重建菜单
-        要重新创建 HICON 并刷新弹出菜单，每 2 s 无条件重建会白白吃掉 CPU。
-        数值不变时（例如长时间没按键）这里应直接返回。
-        """
+        """由 ticker 每 2s 调用。内容没变就直接返回——重建菜单要重画 HICON。"""
         icon = self._icon
         if icon is None:
             return

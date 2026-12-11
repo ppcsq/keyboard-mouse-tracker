@@ -20,22 +20,17 @@ BUCKET_MINUTES = 15
 # --------------------------------------------------------------------------
 # 键名表（VK -> 键名）。未收录的 VK 返回 None，即不采集
 # --------------------------------------------------------------------------
-# 小键盘：Num0–Num9 加五个运算符。原先只取了 range(0x60, 0x6A)，正好停在
-# Num9，把挨着的加减乘除点截掉了——它们不是采不到，是名单漏了。
-# 0x6C (VK_SEPARATOR) 不收：104 布局上没有这个键，主流键盘也不上报。
+# 小键盘：Num0–Num9 + 五个运算符。0x6C (VK_SEPARATOR) 不收，104 布局没有这个键。
 NUMPAD_VKS = frozenset(set(range(0x60, 0x70)) - {0x6C})
 
 _NAMED_VKS = {
-    # 小键盘运算符。必须带 Num 前缀：叫 "-" 会与主键区 0xBD 合并成一行，
-    # 图上看着正常，次数却是两个键之和（0xC0 与 0xDF 曾同时映射为 "`"，
-    # 同一类错误）。0x6F 尤其注意：key_name 里 F 区是 0x70 起算，
-    # 0x6F 落在区间外才不会变成 "F0"。
+    # 必须带 Num 前缀：叫 "-" 会与主键区 0xBD 合并成一行。
+    # 0x6F 尤其注意，key_name 的 F 区从 0x70 起算，落进去就成了 "F0"。
     0x6A: "Num*", 0x6B: "Num+", 0x6D: "Num-", 0x6E: "Num.", 0x6F: "Num/",
     # 编辑 / 空白
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x20: "Space",
     # 修饰键：只收左右专用键（0xA0-0xA5）
-    # 通用键 0x10/0x11/0x12 与专用键在 Windows 上同一帧同时置位，收进来会把
-    # 一次物理按下记成两次（通用键与左右专用键同时为真，白名单 111）
+    # 通用键 0x10/0x11/0x12 与左右专用键同时置位，收进来会把一次按下记成两次
     0xA0: "LShift", 0xA1: "RShift", 0xA2: "LCtrl", 0xA3: "RCtrl", 0xA4: "LAlt", 0xA5: "RAlt",
     0x5B: "LWin", 0x5C: "RWin",
     # 导航
@@ -52,8 +47,7 @@ _NAMED_VKS = {
 
 _PUNCT_NAMES = {";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'", "OEM_8",
                 "Space", "Enter", "Tab", "Backspace", "Esc"}
-# 含已停采的通用键 Shift/Ctrl/Alt：历史 CSV 里可能已有这些键名，分类映射必须保留，
-# 否则旧数据会掉进 other（不迁移数据，只保证旧行仍可归类）
+# 保留通用键 Shift/Ctrl/Alt：旧 CSV 里可能已有这些键名，删了会掉进 other
 _MODIFIER_NAMES = {"Shift", "Ctrl", "Alt", "LShift", "RShift", "LCtrl",
                    "RCtrl", "LAlt", "RAlt", "LWin", "RWin"}
 _NAV_NAMES = {"Left", "Right", "Up", "Down", "Home", "End", "PgUp", "PgDn",

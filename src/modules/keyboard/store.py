@@ -201,10 +201,7 @@ def load_state(path):
 def save_state(path, today_payload, day, first_key, last_key, extra=None, now_fn=None):
     """写 state.json。`now_fn` 用于注入时钟（默认取系统时间）。
 
-    `saved_at` 必须可注入：否则落盘相关测试会变成时间竞态，
-    且改系统时间时它会与 `date` 不一致。
-
-    只按日统计：**没有 session 段**（2026-12-11 去掉"本次开机"）。
+    `saved_at` 必须可注入，否则落盘测试会变成时间竞态。只按日统计。
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     saved_at = now_fn() if now_fn is not None else datetime.now()

@@ -271,7 +271,6 @@ class KeyboardModule:
             1. platform_ctx.hookhost 非空且未显式声明不可用
             2. platform_ctx.hooks_alive is True
             3. bus 具备 subscribe 且已声明支持 key.press（bus.topics 含该主题）
-        仅"有 bus" 不足以证明有 HookHost —— 那正是之前静默降级的原因。
         """
         ctx = self.platform_ctx
         provider = getattr(ctx, "hookhost", None) if ctx is not None else None
@@ -473,10 +472,7 @@ class KeyboardModule:
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """结构严格对应 §5.2 + 架构 §6.2 的 effective_mode；总数与类别现算。
-
-        只按日统计，**没有"本次开机"累计**（2026-12-11 用户裁定：去掉 session）。
-        `buckets_active`：分桶关 -> None（未采集）；开且无事件 -> 0；开且有事件 -> 非零桶数。
+        """只按日统计。buckets_active：关 -> None，开且无事件 -> 0。
         """
         with self._lock:
             today = metrics.counters_view(self._today)
@@ -498,10 +494,9 @@ class KeyboardModule:
 
     # -- 内部 ------------------------------------------------------------
     def _restore(self):
-        """从 state.json 继承（**只在本进程首次 start 调用**，）。
+        """从 state.json 继承，只在本进程首次 start 调用。
 
-        跨日一律不继承 today：昨日计数绝不写进今日行（first/last 一并清空）。
-        只按日统计，没有"本次开机"段可继承（2026-12-11 去掉 session）。
+        跨日一律不继承：昨日计数绝不写进今日行。
         """
         today_str = self._now().strftime("%Y-%m-%d")
         self._day = today_str
@@ -527,11 +522,10 @@ class KeyboardModule:
         metrics.merge_key_counts(target["key_counts"], restored["key_counts"])
 
     def _restore_buckets(self, today_str):
-        """把该日已落盘的分桶读回内存（2026-12-11 修）。
+        """把该日已落盘的桶读回内存。
 
-        没有这一步，`upsert_buckets` 的"整日块覆盖"会在进程重启后的第一次
-        flush 里把当天此前的桶全部抹掉——日表总量是继承来的，桶却从 0 开始，
-        图表会静默少画大半天。
+        不读回的话，`upsert_buckets` 的整日覆盖会在重启后第一次 flush 时
+        抹掉当天此前的桶。
         """
         if not self.bucket_enabled:
             return

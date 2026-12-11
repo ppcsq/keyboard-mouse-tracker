@@ -1,33 +1,19 @@
 # -*- coding: utf-8 -*-
 """把 input-tracker 打包成 Windows 免安装目录。
 
-**不用 PyInstaller**。PyInstaller 会把解释器、源码、依赖全塞进一个
-自解压 exe，体积 20MB 起、启动时要解压到 %TEMP%，且大量恶意样本用同一
-套引导代码——杀软按"引导特征 + 无签名"命中，误报率高。这里改成把
-**官方嵌入式 Python** 原样摊在目录里，程序是一个普通 .py 文件，由
-pythonw.exe 直接执行：没有任何自解压、没有打包引导、没有单文件本体。
+不用 PyInstaller：它的自解压引导代码被大量恶意样本复用，杀软按特征命中。
+这里把官方嵌入式 Python 摊在目录里，由 pythonw.exe 直接执行 .py。
 
-用法（用哪个解释器跑，就按哪个版本打包）：
+用哪个解释器跑，就按哪个版本打包（wheel 的 ABI tag 由跑 pip 的解释器决定）。
 
-    python pack/build.py                 # 产出 dist/InputTracker/
-    python pack/build.py --zip           # 另外打一个 zip
-    python pack/build.py --slim          # 顺带裁剪标准库压缩包
-    python pack/build.py --offline       # 只用 pack/cache 里的解释器包
+    python pack/build.py [--zip] [--slim] [--offline]
 
-产物结构（与 src/main.py 的路径推导一致：ROOT = src 的父目录）：
-
+产物：
     dist/InputTracker/
-        python/                 嵌入式解释器，自带，不读系统环境变量
-            python.exe          控制台版，留给自检与排查
-            pythonw.exe         无窗口版，托盘常驻用这个
-            python310.zip       标准库
-            python310._pth      已改写：加 Lib\\site-packages + import site
-            Lib/site-packages/  pystray / Pillow / six
-        app/
-            src/                源码（不含 tests）
-            data/ logs/ reports/ config.json   首次运行自动生成
-        InputTracker.cmd        启动托盘。程序没有命令行，这是唯一入口
-        README.txt              给收到的人看
+        python/             嵌入式解释器 + Lib/site-packages
+        app/src/            源码（不含 tests）
+        InputTracker.cmd    唯一入口
+        README.txt
 """
 
 import argparse
@@ -46,19 +32,14 @@ CACHE = HERE / "cache"
 REQ = HERE / "requirements.txt"
 DEFAULT_OUT = ROOT / "dist" / "InputTracker"
 
-# 嵌入式包只发布到 python.org，没有国内镜像；体积 ~8.6MB，下过一次就进缓存
+# 嵌入式包只发布到 python.org，没有国内镜像
 EMBED_URL = "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip"
 
-# 标准库压缩包里确定用不到的顶层包。**不放自己的模块、unittest、
-# email/smtplib、socket、encodings**：logging.handlers 顶层 import smtplib，
-# smtplib 又要 email 和 socket，删了会在 import logging.handlers 时就炸。
+# 不能删 email / socket：logging.handlers 会 import smtplib，smtplib 又要这两样
 SLIM_PACKAGES = {
     "test", "idlelib", "tkinter", "lib2to3", "distutils", "ensurepip",
     "pydoc_data", "msilib", "curses", "turtledemo", "__phello__",
 }
-
-# 只给体积报告分组用
-
 
 def say(msg=""):
     print(msg, flush=True)
@@ -73,8 +54,7 @@ def fail(msg):
 # 1. 工具链检查
 # --------------------------------------------------------------------------
 def host_version():
-    """构建机 = 目标机。pip 装 wheel 时按**运行 pip 的解释器**决定 ABI tag，
-    用 3.13 跑出 3.13 的 Pillow，塞进 3.10 解释器里必然 ImportError。"""
+    """构建机 = 目标机：wheel 的 ABI tag 由跑 pip 的解释器决定。"""
     v = sys.version_info
     if os.name != "nt":
         fail("这个脚本只在 Windows 上打包（需要 amd64 embed 包与 pythonw.exe）")
@@ -123,8 +103,7 @@ def unpack_embed(zip_path, py_dir):
 
 
 def rewrite_pth(py_dir):
-    """嵌入式包默认 `_pth` 里没有 site-packages，也不 import site，
-    等于把 `sys.path` 锁死在 zip + 当前目录，pip 装什么都 import 不到。"""
+    """_pth 必须加 site-packages 并 import site，否则 pip 装什么都 import 不到。"""
     found = sorted(py_dir.glob("python3*._pth"))
     if len(found) != 1:
         fail("期望 1 个 ._pth，实际找到 %d 个" % len(found))
@@ -144,8 +123,7 @@ def rewrite_pth(py_dir):
 
 
 def slim_stdlib(py_dir):
-    """重打包标准库 zip，去掉确定用不到的包。默认不做：省不到 1MB，
-    却要为"某个间接 import"担风险，需要 --slim 显式要求。"""
+    """重打包标准库 zip。默认不做，省不到 1MB 却要担间接 import 的风险。"""
     zips = sorted(py_dir.glob("python3*.zip"))
     if not zips:
         fail("找不到标准库压缩包")
@@ -195,21 +173,17 @@ def install_deps(py_dir):
     for name in ("pystray", "PIL"):
         if not (site / name).is_dir():
             fail("site-packages 里没有 %s" % name)
-    # pip 会带进来 __pycache__ 和 *.dist-info，都保留：前者加快启动，
-    # 后者是许可证与版本信息，删了不合规。
 
 
 # --------------------------------------------------------------------------
 # 4. 放源码 + 启动器
 # --------------------------------------------------------------------------
 def copy_src(out):
-    """保持 src/ 这一层：main.py 用 `ROOT = dirname(HERE)` 推 data/logs/
-    config.json，目录结构一动，程序就会把数据写到别处。"""
+    """必须保留 src/ 这层：main.py 用 ROOT = dirname(HERE) 推数据目录。"""
     src_dst = out / "app" / "src"
 
     def ignore(dirpath, names):
-        """测试目录不进分发包：用户拿到程序不需要跑单元测试，
-        那批用例是开发时的回归网，留在仓库里就够。"""
+        """tests 不进分发包。"""
         return {n for n in names
                 if n in ("__pycache__", "tests")
                 or n.endswith((".pyc", ".pyo"))}
@@ -305,8 +279,7 @@ def verify(out):
         fail("打包后的解释器 import 失败（见上）")
     say("            " + done.stdout.strip())
 
-    # 程序没有命令行，所以这里不能靠跑 --probe 自检，直接装配一遍再要诊断文本。
-    # 等价于用户点托盘的「诊断信息」，能一次验到屏幕换算、模块装配、Raw Input。
+    # 装配一遍并取诊断文本，等价于用户点托盘「诊断信息」
     say("自检 2/2  : 装配模块 + 诊断")
     code = (
         "import sys, os, logging\n"
@@ -395,8 +368,7 @@ def report_size(out, slim):
 
 
 def clean_runtime(out):
-    """自检真的跑了一遍 --probe，于是 data/ logs/ 被建出来、日志里落了一条。
-    分发物要停在"还没人用过"的状态，否则对方以为是别人的数据。"""
+    """自检会建出 data/ logs/，分发物要停在"还没人用过"的状态。"""
     removed = []
     for rel in ("app/data", "app/logs", "app/reports"):
         path = out / rel

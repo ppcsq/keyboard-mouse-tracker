@@ -201,10 +201,7 @@ def load_state(storage):
 
 
 def save_state(storage, day, today, now_dt):
-    """today 为 {"move": 累计, "click": 累计} 的运行时对象。
-
-    只按日统计：**没有 session 段、没有 boot_ts**（2026-12-11 去掉"本次开机"）。
-    """
+    """today 为 {"move": 累计, "click": 累计} 的运行时对象。只按日统计。"""
     payload = {
         "schema_version": SCHEMA_VERSION,
         "date": day,

@@ -7,7 +7,7 @@
        更不能让钩子回调超时（超时会被 Windows 静默摘除钩子）。
     3. `topics` 采用惰性建键：没有订阅者就没有该键。
        键盘模块据此判断"是否存在 HookHost 提供 key.press"，不得预先注册空主题，
-       否则会造成 hook 模式误判为可用（曾经的真实 bug）。
+       否则会让 hook 模式误判为可用。
 """
 
 import threading
