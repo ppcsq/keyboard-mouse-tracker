@@ -388,7 +388,10 @@ class App:
         path = report_mod.write_report(self.data_dir, day, REPORTS_DIR)
         self.logger.info("图表报告: %s", path)
         if sys.platform == "win32":
-            os.startfile(path)                   # noqa: S606
+            try:
+                os.startfile(path)               # noqa: S606
+            except OSError as exc:
+                self.logger.warning("打开浏览器失败（%r），报告在 %s", exc, path)
         return path
 
 
