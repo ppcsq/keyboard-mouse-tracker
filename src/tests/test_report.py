@@ -129,11 +129,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(day["keyboard"]["press_total"], 1200)
 
     # -- 绘图 ------------------------------------------------------------
-    def test_分桶关时给提示不画图(self):
+    def test_无分桶时给提示不画图(self):
         self._write("keyboard_daily.csv", KB_DAILY)
         svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
         self.assertNotIn("<svg", svg)
-        self.assertIn("bucket_enabled", svg)
+        self.assertIn("该日没有分桶数据", svg)
 
     # -- HTML ------------------------------------------------------------
     def test_报告离线无外链(self):
@@ -273,10 +273,11 @@ class KeyboardTests(unittest.TestCase):
         self.assertIn("布局外", svg)
         self.assertIn("OEM_8 3", svg)
 
-    def test_无逐键数据时给提示(self):
+    def test_无逐键数据也画键盘(self):
         svg = report.build_keyboard_svg({})
-        self.assertNotIn("<svg", svg)
-        self.assertIn("keyboard_keys.csv", svg)
+        self.assertIn("<svg", svg)
+        self.assertIn("未按", svg)
+        self.assertNotIn("keyboard_keys.csv", svg)
 
     def test_色阶门槛递增(self):
         steps = report._kb_thresholds(1000)
