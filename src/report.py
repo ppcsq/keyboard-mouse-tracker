@@ -354,6 +354,19 @@ def build_chart_svg(day):
                    % (LEFT, top - 22, _esc(title)))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
                    'stroke-width="1"/>' % (LEFT, base, W - RIGHT, base))
+        # 刻度线按最小粒度画：每个 15 分钟桶边界一条，从基线向上探进绘图区。
+        # 三个面板各画各的——它们共享同一条时间轴，只有最下面一面有刻度时，
+        # 上面两面的柱子读不出落点。
+        # 向上而非向下：刻度与柱身同侧，看着像尺子；也不贯成网格线，柱高本身
+        # 已说明量级。落点是桶边界，正好在两根柱子的间隙正中（柱子两侧各留
+        # 0.11 band），竖线不会压在柱身上。整点 7px、其余 4px，用长短分主次，
+        # 不靠加粗——1px 的线再加粗就糊了。
+        for index in range(count + 1):
+            cx = LEFT + index * band
+            length = 7 if index % BUCKETS_PER_HOUR == 0 else 4
+            out.append('<line x1="%.1f" y1="%d" x2="%.1f" y2="%d" '
+                       'stroke="var(--axis)" stroke-width="1"/>'
+                       % (cx, base, cx, base - length))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
                    'stroke-width="1" stroke-dasharray="3 3"/>'
                    % (LEFT, top, W - RIGHT, top))
@@ -388,18 +401,6 @@ def build_chart_svg(day):
     # 刻度画在整点的桶边界上（不是桶中心），两端正好是轴的左右边缘
     hours = count // BUCKETS_PER_HOUR
     base_hour = first * BUCKET_MINUTES // 60
-    # 刻度线按最小粒度画：每个 15 分钟桶边界一条，向上探进绘图区。
-    # 向上而不是向下，是为了让刻度与柱身同一侧、看起来像尺子；不贯成网格线
-    # ——柱高本身已说明量级。落点是桶边界，正好在两根柱子的间隙正中，
-    # 加上柱子两侧各有 0.11 band 的空隙，竖线不会压在柱身上。
-    # 整点用 7px、其余 4px，长短差给出小时节奏，不靠加粗区分。
-    for index in range(count + 1):
-        cx = LEFT + index * band
-        length = 7 if index % BUCKETS_PER_HOUR == 0 else 4
-        out.append('<line x1="%.1f" y1="%d" x2="%.1f" y2="%d" '
-                   'stroke="var(--axis)" stroke-width="1"/>'
-                   % (cx, axis_y, cx, axis_y - length))
-
     for offset in _tick_hours(hours):
         cx = LEFT + offset * BUCKETS_PER_HOUR * band
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
