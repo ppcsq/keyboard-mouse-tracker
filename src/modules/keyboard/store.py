@@ -4,7 +4,7 @@
 文件（仅本模块读写）:
     data/keyboard_keys.csv     单键明细长表（唯一事实来源）
     data/keyboard_daily.csv    基础层，一天一行（press_total 由明细现算）
-    data/keyboard_buckets.csv  15 分钟分桶（可选层，默认关）
+    data/keyboard_buckets.csv  15 分钟分桶（默认开）
     data/keyboard_state.json   今日累计，用于重启继承（只按日，无"本次开机"）
 
 写入:

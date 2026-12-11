@@ -18,7 +18,7 @@
 
 落盘分级（§8）:
     mouse_state.json  30 s + 跨天 + stop；mouse_daily.csv  10 min + 跨天 + stop；
-    mouse_buckets.csv 与 daily 同频（默认关闭，开启时只写非零桶）；
+    mouse_buckets.csv 与 daily 同频（默认开启，只写非零桶）；
     空日（move_px==0 且无点击）三个文件都不写。
 """
 
@@ -101,7 +101,7 @@ class MouseModule:
             "max_jump_px": 2500,           # 单帧位移上限：超过视为瞬移，不计距离
             "high_precision": False,       # 开启才统计手部距离（依赖 Raw Input）
             "mouse_dpi": 1000,             # 手部距离换算依据，按实际鼠标填
-            "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹）
+            "bucket_enabled": True,
             "bucket_minutes": 15,
             "flush_state_s": DEFAULT_STATE_FLUSH_S,
             "flush_table_s": DEFAULT_TABLE_FLUSH_S,

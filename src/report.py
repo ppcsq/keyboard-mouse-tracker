@@ -327,9 +327,8 @@ def build_chart_svg(day):
     """三分面共享横轴柱状图。无分桶数据时返回提示块。"""
     span = trim_range(day)
     if span is None:
-        return ('<div class="notice">该日没有分桶数据。'
-                '分桶默认关闭，需要在 <code>config.json</code> 的 '
-                '<code>global.bucket_enabled</code> 打开后重启才会记录。</div>')
+        return ('<div class="notice">该日没有分桶数据。可能是当天还没产生 15 分钟桶，'
+                '或当时在托盘里关掉了「分时段统计」。</div>')
 
     first, last = span
     count = last - first + 1

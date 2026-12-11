@@ -297,7 +297,7 @@ class App:
             {"key": "global.bucket_enabled",
              "label": "分时段统计",
              "type": "bool",
-             "value": bool(self.cfg.global_section.get("bucket_enabled", False))},
+             "value": bool(self.cfg.global_section.get("bucket_enabled", True))},
             {"key": "global.autostart",
              "label": "开机自启",
              "type": "bool",

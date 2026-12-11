@@ -125,7 +125,7 @@ class KeyboardModule:
             "enabled": True,
             "mode": "poll",              # "poll" | "hook"
             "poll_hz": 50,
-            "bucket_enabled": False,     # 15 分钟分桶默认关（隐私：作息指纹）
+            "bucket_enabled": True,
             "bucket_minutes": 15,
             "count_injected": False,     # 仅 hook 模式有效
         }

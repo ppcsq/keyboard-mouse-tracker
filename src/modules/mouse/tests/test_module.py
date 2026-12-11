@@ -420,7 +420,7 @@ class UpgradeTests(ModuleTestBase):
 
 
 class BucketTests(ModuleTestBase):
-    """§2.3 / §3：15 分钟分桶，默认关，只写非零桶，跨天先 flush 旧日再清空。"""
+    """15 分钟分桶，只写非零桶，跨天先 flush 旧日再清空。"""
 
     def test_分桶_只写非零桶且列序正确(self):
         m = self.build(cfg={"bucket_enabled": True},

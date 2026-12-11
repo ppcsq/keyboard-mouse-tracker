@@ -21,8 +21,7 @@ GLOBAL_DEFAULTS = {
     "paused": False,            # 启动时是否处于暂停状态
     "single_instance": True,    # 防止重复启动导致双倍计数
     # 分时段统计：一个开关管两个模块，装配时由 main 注入模块 cfg。
-    # 15 分钟桶 = 作息指纹，默认关闭，由用户显式打开。
-    "bucket_enabled": False,
+    "bucket_enabled": True,
     "bucket_minutes": 15,
 }
 

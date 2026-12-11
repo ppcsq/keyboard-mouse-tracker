@@ -3,7 +3,7 @@
 
 三个文件、两种频率：
     data/mouse_daily.csv     一天一行，12 列（移动 + 点击合并），10 min + 跨天 + stop
-    data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认关闭
+    data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认开启
     data/mouse_state.json    今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
 
 所有 I/O 都走 core/storage.Storage（内部已是 .tmp + os.replace 原子写），
