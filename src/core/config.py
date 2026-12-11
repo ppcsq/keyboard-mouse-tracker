@@ -2,7 +2,7 @@
 """配置加载与合并（架构 §8）。
 
 规则：
-    - 顶层按模块分段：global / mouse_move / mouse_click / keyboard
+    - 顶层按模块分段：global / mouse / keyboard
     - 模块只读自己段落，缺失时用该模块 default_config() 兜底并回写文件
     - 未知顶层键一律保留（前向兼容），不报错、不丢弃
     - 写入用 .tmp + os.replace，避免半截文件

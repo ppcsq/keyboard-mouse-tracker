@@ -154,7 +154,7 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(os.path.exists(path + ".tmp"))
 
     def test_json往返(self):
-        path = self.storage.state_path("mouse_click")
+        path = self.storage.state_path("mouse")
         self.storage.write_json(path, {"schema_version": 1, "date": "2026-12-10"})
         self.assertEqual(self.storage.read_json(path)["date"], "2026-12-10")
         self.assertIsNone(self.storage.read_json(os.path.join(self.td.name, "nope.json")))
@@ -236,33 +236,22 @@ class ModuleAdapterTests(unittest.TestCase):
         finally:
             kb.stop()
 
-    def test_鼠标点击计数(self):
-        from modules.mouse_click.module import MouseClickModule
+    def test_鼠标模块装配与未采集语义(self):
+        """装配层的职责是"接上了且字段对"，计数细节由 mouse 模块自己的 50 项用例守。"""
+        from modules.mouse.module import MouseModule
+        screen = ScreenInfo(width_px=2560, height_px=1440, width_mm=600, height_mm=340,
+                            virtual_width_px=2560, virtual_height_px=1440, monitors=1)
         clock = FakeClock()
-        mc = MouseClickModule(cfg={"enabled": True, "mode": "poll", "poll_hz": 50},
-                              bus=EventBus(), clock=clock, data_dir=self.td.name,
-                              read_fn=self._fake_reader(set()), window_ms=500)
-        for _ in range(2):
-            mc._click("left", clock.monotonic())
-        mc._click("right", clock.monotonic())
-        snap = mc.snapshot()
-        self.assertEqual(snap["today"]["left"], 2)
-        self.assertEqual(snap["today"]["right"], 1)
-        self.assertIsNone(snap["today"]["wheel"])       # poll 未采滚轮 -> None，不是 0
-
-    def test_鼠标点击hook模式无底座时降级(self):
-        from modules.mouse_click.module import MouseClickModule
-        clock = FakeClock()
-        mc = MouseClickModule(cfg={"enabled": True, "mode": "hook"},
-                              bus=EventBus(), clock=clock, data_dir=self.td.name,
-                              read_fn=self._fake_reader(set()), window_ms=500)
-        mc.start()
-        try:
-            snap = mc.snapshot()
-            self.assertEqual(snap["state"], "degraded")
-            self.assertTrue(snap["error"])
-        finally:
-            mc.stop()
+        m = MouseModule(cfg={"enabled": True}, bus=EventBus(), clock=clock,
+                        data_dir=self.td.name, screen=screen)
+        snap = m.snapshot()
+        self.assertEqual(set(snap["today"]), {"move", "click"})
+        self.assertEqual(set(snap["today"]["move"]),
+                         {"screen_px", "screen_m", "hand_m", "hand_mode", "segments"})
+        self.assertEqual(snap["today"]["move"]["hand_mode"], "estimate")
+        self.assertIsNone(snap["today"]["click"]["wheel"], "poll 未采滚轮 -> None，不是 0")
+        self.assertEqual(snap["mode"], "poll")
+        self.assertEqual(snap["effective_mode"], "poll")
 
 
 class MainAssemblyTests(unittest.TestCase):
@@ -277,13 +266,10 @@ class MainAssemblyTests(unittest.TestCase):
         cfg = Config.load(self.cfg_path, LOGGER)
         app = app_main.App(cfg, LOGGER, data_dir=self.td.name).build()
         self.assertIn("keyboard", app.modules)
-        # 抑制不变式：mouse 在则 mouse_click 必须不在，否则同一块鼠标被两套代码各记一遍。
-        # 两种分支都必须成立，这样 mouse 落地前后这条测试都不用改。
-        if "mouse" in app.modules:
-            self.assertNotIn("mouse_click", app.modules)
-            self.assertIn("鼠标", [s["title"] for s in app.ui_model()["sections"]])
-        else:
-            self.assertIn("mouse_click", app.modules)      # 过渡期回退
+        # mouse_click 已于 2026-12-11 归档，注册表里不得再出现（否则双份轮询 = 双倍计数）
+        self.assertIn("mouse", app.modules)
+        self.assertNotIn("mouse_click", app.modules)
+        self.assertIn("鼠标", [s["title"] for s in app.ui_model()["sections"]])
         model = app.ui_model()
         self.assertIn("tooltip", model)
         self.assertTrue(model["sections"])
@@ -317,8 +303,7 @@ class MainAssemblyTests(unittest.TestCase):
         self.assertIn("bogus", app.missing)
         self.assertIn("keyboard", app.modules)            # 缺失模块不阻断其余
         self.assertNotIn("bogus", app.modules)
-        # 无论 mouse 是否已落地，二者最多有一个在跑（抑制不变式）
-        self.assertEqual(len({"mouse", "mouse_click"} & set(app.modules)), 1)
+        self.assertIn("mouse", app.modules)
 
     def test_状态收敛四态(self):
         self.assertEqual(normalize_state("degraded"), "degraded")

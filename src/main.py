@@ -38,15 +38,12 @@ from core.errors import normalize_state                                     # no
 from platform_win import PlatformContext, probe_screen                      # noqa: E402
 
 # 模块注册表：新增模块只改这里，main 与 UI 不改
-# 过渡期策略：`mouse` 合并模块优先；它尚未落地时回退到旧的 `mouse_click`（只保留点击）。
-# 两个同时加载会各轮询一遍鼠标按键，导致双倍计数，故必须互斥。
+# 鼠标只有一个实现（mouse，移动 + 点击合并）。旧的 mouse_click 已于 2026-12-11 归档，
+# 代码保留在 src/modules/mouse_click/ 但不再加载——两套同时跑会各轮询一遍鼠标按键。
 MODULE_REGISTRY = (
     ("mouse", "modules.mouse.module", "MouseModule"),
-    ("mouse_click", "modules.mouse_click.module", "MouseClickModule"),
     ("keyboard", "modules.keyboard.module", "KeyboardModule"),
 )
-# 前者的存在会抑制后者加载
-SUPERSEDES = {"mouse": ("mouse_click",)}
 
 TICK_INTERVAL_S = 2.0          # 一次 tick 做：跨天检查 + 托盘刷新
 MUTEX_NAME = "Local\\input-tracker-singleton"
@@ -76,22 +73,6 @@ def _m(value):
 
 def _section(title, lines, state):
     return {"title": title, "lines": lines, "state": normalize_state(state)}
-
-
-def _fmt_mouse_click(snap):
-    today = snap.get("today") or {}
-    session = snap.get("session") or {}
-    total = today.get("total")
-    parts = ["左 %s" % _num(today.get("left")),
-             "右 %s" % _num(today.get("right")),
-             "中 %s" % _num(today.get("middle"))]
-    lines = ["今日 点击 %s 次（%s）" % (_num(total), " / ".join(parts)),
-             "今日 双击 %s 次 · 滚轮 %s" % (_num(today.get("double")),
-                                            _num(today.get("wheel"))),
-             "本次开机 点击 %s 次" % _num(session.get("total"))]
-    if snap.get("state") in ("degraded", "error") and snap.get("error"):
-        lines.append("状态 %s：%s" % (snap.get("state"), snap.get("error")))
-    return _section("鼠标点击", lines, snap.get("state"))
 
 
 def _fmt_mouse(snap):
@@ -149,7 +130,6 @@ def _fmt_keyboard(snap):
 
 FORMATTERS = {
     "mouse": _fmt_mouse,
-    "mouse_click": _fmt_mouse_click,     # 过渡期回退用
     "keyboard": _fmt_keyboard,
 }
 
@@ -182,11 +162,7 @@ class App:
     # -- 装配 ------------------------------------------------------------
     def build(self):
         self.storage.ensure()
-        suppressed = set()
         for name, module_path, class_name in MODULE_REGISTRY:
-            if name in suppressed:
-                self.logger.info("模块 %s 已被更上层的实现取代，本次不加载", name)
-                continue
             try:
                 module = importlib.import_module(module_path)
                 cls = getattr(module, class_name)
@@ -194,9 +170,6 @@ class App:
                 self.missing.append(name)
                 self.logger.warning("模块 %s 未就绪，已跳过: %r", name, exc)
                 continue
-
-            # 加载成功才抑制被取代者，避免新旧都不在
-            suppressed.update(SUPERSEDES.get(name, ()))
 
             defaults = cls.default_config()
             section = self.cfg.register_module(name, defaults)
@@ -335,11 +308,6 @@ class App:
                 bits.append("移 %s" % _m(move.get("screen_m")))
             if click:
                 bits.append("点 %s" % _num(click.get("total")))
-        else:
-            # 过渡期：旧 mouse_click 模块单独提供点击
-            legacy = (snapshot.get("mouse_click") or {}).get("today") or {}
-            if legacy:
-                bits.append("点 %s" % _num(legacy.get("total")))
         if not bits:
             return "input-tracker"
         text = " · ".join(bits)
