@@ -201,12 +201,19 @@ class ReportTests(unittest.TestCase):
         self.assertIn("<svg", html)
 
     def test_报告不含说明性废话(self):
-        """日报只有日期与图：卡片、副标题、footer 都不该出现。"""
+        """日报只有日期、总量数字与图：副标题、卡片 note、footer 都不该出现。"""
         self._full()
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
-        for noise in ('class="sub"', 'class="card', "<footer", "仅供参考",
-                      "作息指纹", "个桶有按键", "空白处无事件"):
+        for noise in ('class="sub"', "<footer", "仅供参考",
+                      "作息指纹", "个桶有按键", "空白处无事件", "首次", "末次"):
             self.assertNotIn(noise, html, noise)
+
+    def test_总量卡片只有三个数字(self):
+        self._full()
+        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
+        self.assertEqual(html.count('class="card"'), 3)
+        for label, value in (("键盘按键", "1,200"), ("鼠标点击", "30"), ("光标行程", "2.5 米")):
+            self.assertIn('>%s</div><div class="v">%s</div>' % (label, value), html)
 
     def test_无数据日不崩(self):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
