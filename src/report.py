@@ -666,6 +666,9 @@ svg{display:block}
 .cap-off{font-size:12px}
 /* 键盘图紧接柱状图，两者之间只靠这一处间距；原来由 h2 的 margin 提供 */
 .kb{display:block;margin-top:64px}
+/* 图注：放图下方、居中、用 --muted。图上方的标题会被误读成"下一节的开头"，
+   放下方才是"这张图叫什么"；弱化颜色让它不与图争视线 */
+.fig{font-size:15px;color:var(--muted);text-align:center;margin:14px 0 0}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
@@ -710,7 +713,9 @@ def render_html(day):
         "<div class=\"inner\">"
         "<h1>%s</h1>"
         "%s"
+        "<div class=\"fig\">分时段统计</div>"
         "%s"
+        "<div class=\"fig\">键盘键位热力图</div>"
         "</div></div></body></html>\n"
         % (_esc(day["date"]), _CSS % light, _CSS % dark,
            _SWITCH_CSS % (_theme_vars(THEME_LIGHT), _theme_vars(THEME_DARK),
