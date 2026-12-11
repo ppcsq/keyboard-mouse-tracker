@@ -665,7 +665,7 @@ svg{display:block}
 .cap{font-size:15px}
 .cap-off{font-size:12px}
 /* 键盘图紧接柱状图，两者之间只靠这一处间距；原来由 h2 的 margin 提供 */
-.kb{display:block;margin-top:32px}
+.kb{display:block;margin-top:64px}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
