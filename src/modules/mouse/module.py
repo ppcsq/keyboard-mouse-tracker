@@ -159,7 +159,9 @@ class MouseModule:
         self._lock = threading.RLock()
         self._today = {"move": metrics.new_move(), "click": metrics.new_click()}
         self._session = {"move": metrics.new_move(), "click": metrics.new_click()}
-        self._click_prev = [False] * len(metrics.MOUSE_VKS)
+        # 按键状态双缓冲（不落盘）：热路径每帧原地覆写 cur，与 prev 交换后比上升沿
+        self._states_cur = [0] * len(metrics.MOUSE_VKS)
+        self._states_prev = [0] * len(metrics.MOUSE_VKS)
 
         now = self._now()
         self._boot_ts = None
@@ -271,6 +273,10 @@ class MouseModule:
                 self._move_fails += 1
                 self._move_state = "error"
                 self._move_error = str(exc)
+                # 异常帧的坐标不可信：不清 last_pos，恢复帧会把异常期间用户挪过的
+                # 那段位移一次性算进来（跳变过滤只兜 >2500 px 的情况，兜不住全部）
+                metrics.drop_position(self._today["move"])
+                metrics.drop_position(self._session["move"])
             else:
                 self._move_fails = 0
                 self._recover("move")
@@ -286,7 +292,9 @@ class MouseModule:
                 self._click_fails = 0
                 self._recover("click")
 
-        self._after_frame(mono)
+        # 定时落盘调度：未到期时只做两次浮点比较，不进 _after_frame()
+        if mono >= self._next_state or mono >= self._next_table:
+            self._after_frame(mono)
 
     def _scan_move(self, wall, mono):
         """移动分支：1 次 GetCursorPos + 纯计算。异常由 scan_once 捕获。"""
@@ -308,20 +316,27 @@ class MouseModule:
             self._dirty = True
 
     def _scan_click(self, wall, mono):
-        """点击分支：5 次 GetAsyncKeyState + 纯比较。异常由 scan_once 捕获。"""
+        """点击分支：5 次 GetAsyncKeyState + 纯比较。异常由 scan_once 捕获。
+
+        状态用两个预分配缓冲 ping-pong：每帧原地写 cur，算完上升沿再与 prev 交换。
+        热路径因此没有列表分配、也没有 bool() 包装（0x8000 的整数直接当真值用）。
+        """
         read = self._read_key
-        states = [bool(read(vk) & 0x8000) for vk in metrics.MOUSE_VKS]
-        prev = self._click_prev
-        edges = metrics.rising_edges(prev, states)
-        if edges:
-            window = self._window()
-            today = self._today["click"]
-            session = self._session["click"]
-            with self._lock:
-                metrics.apply_clicks(today, edges, mono, wall, window)
-                metrics.apply_clicks(session, edges, mono, wall, window)
-            self._dirty = True
-        self._click_prev = states
+        cur = self._states_cur
+        prev = self._states_prev
+        for index, vk in enumerate(metrics.MOUSE_VKS):
+            cur[index] = read(vk) & 0x8000
+        edges = metrics.rising_edges(prev, cur)
+        self._states_cur, self._states_prev = prev, cur
+        if not edges:
+            return
+        window = self._window()
+        today = self._today["click"]
+        session = self._session["click"]
+        with self._lock:
+            metrics.apply_clicks(today, edges, mono, wall, window)
+            metrics.apply_clicks(session, edges, mono, wall, window)
+        self._dirty = True
 
     def _recover(self, branch):
         """该分支本帧成功：把 error 状态收回基线，并清掉异常文字。

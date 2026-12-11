@@ -267,6 +267,25 @@ class MoveAssemblyTests(ModuleTestBase):
         self.settle()
         self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
 
+    def test_移动分支抛异常后丢弃last_pos(self):
+        """§7 裁决（7-3）：异常帧的位置不可信，必须丢 last_pos。
+
+        不丢的话，恢复帧会把"异常期间用户挪过的那段位移"一次性算进来：
+        这里恢复帧坐标已到 (2000, 0)，2000 < max_jump_px(2500)，跳变过滤兜不住，
+        只有"清 last_pos"能让它归零。
+        """
+        cursor = FakeCursor([(0, 0), (0, 0), (2000, 0)])
+        m = self.build(cursor=cursor)
+        self.frame()                                   # last_pos = (0, 0)
+        cursor.error = RuntimeError("boom")
+        self.frame()                                   # 异常帧
+        self.assertEqual(m.snapshot()["move_state"], "error")
+        cursor.error = None
+        self.frame()                                   # 恢复帧，坐标已跳到 (2000, 0)
+        self.settle()
+        self.assertEqual(m.snapshot()["today"]["move"]["screen_px"], 0.0)
+        self.assertEqual(m.snapshot()["today"]["move"]["segments"], 0)
+
     def test_光标签名为None时跳过(self):
         cursor = FakeCursor([(0, 0), None, (100, 0)])
         m = self.build(cursor=cursor)
