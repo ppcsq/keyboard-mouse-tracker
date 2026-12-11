@@ -2,9 +2,10 @@
 """C 模块落盘逻辑（对应 docs/12-keyboard.md §6）。
 
 文件（仅本模块读写）:
-    data/keyboard_keys.csv    单键明细长表（唯一事实来源）
-    data/keyboard_daily.csv   节奏指标，一天一行
-    data/keyboard_state.json  今日/本次开机累计，用于重启继承
+    data/keyboard_keys.csv     单键明细长表（唯一事实来源）
+    data/keyboard_daily.csv    基础层，一天一行（press_total 由明细现算）
+    data/keyboard_buckets.csv  15 分钟分桶（可选层，默认关）
+    data/keyboard_state.json   今日/本次开机累计，用于重启继承
 
 写入:
     - 先写 .tmp 再 os.replace 原子替换
@@ -22,11 +23,13 @@ from datetime import datetime
 SCHEMA_VERSION = 1
 KEYS_NAME = "keyboard_keys.csv"
 DAILY_NAME = "keyboard_daily.csv"
+BUCKETS_NAME = "keyboard_buckets.csv"
 STATE_NAME = "keyboard_state.json"
 
 KEYS_FIELDS = ["schema_version", "date", "key", "count"]
-# §6.2：不含任何计数列，总次数与类别一律从 KEYS 文件现算
-DAILY_FIELDS = ["schema_version", "date", "active_min", "peak_kpm", "first_key", "last_key"]
+# §6.2 + CR-004 §2.1：基础层只留总数与作息；press_total 与 keys.csv 同一时刻现算
+DAILY_FIELDS = ["schema_version", "date", "press_total", "first_key", "last_key"]
+BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "key_press"]
 
 BOOT_MATCH_S = 120
 
@@ -37,6 +40,10 @@ def keys_path(data_dir):
 
 def daily_path(data_dir):
     return os.path.join(data_dir, DAILY_NAME)
+
+
+def buckets_path(data_dir):
+    return os.path.join(data_dir, BUCKETS_NAME)
 
 
 def state_path(data_dir):
@@ -112,14 +119,15 @@ def keys_of_date(path, date):
 
 
 # --------------------------------------------------------------------------
-# 节奏指标（一天一行）
+# 基础层（一天一行）
 # --------------------------------------------------------------------------
 def build_daily_row(counters, day, first_key_dt, last_key_dt):
+    """press_total 从 key_counts 现算，与 upsert_keys 同一次 flush 内取值，不会漂移。"""
+    counts = counters["key_counts"]
     return {
         "schema_version": SCHEMA_VERSION,
         "date": day,
-        "active_min": round(float(counters["active_seconds"]) / 60.0, 1),
-        "peak_kpm": int(counters["peak_kpm"]),
+        "press_total": sum(int(v) for v in counts.values()),
         "first_key": hms(first_key_dt),
         "last_key": hms(last_key_dt),
     }
@@ -138,6 +146,34 @@ def upsert_daily(path, row):
     rows.append({field: row.get(field, "") for field in DAILY_FIELDS})
     rows.sort(key=lambda r: r.get("date", ""))
     return _atomic_csv(path, DAILY_FIELDS, rows)
+
+
+# --------------------------------------------------------------------------
+# 可选层：15 分钟分桶（CR-004 §3）
+# --------------------------------------------------------------------------
+def read_buckets(path):
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+            return list(csv.DictReader(fh))
+    except (FileNotFoundError, OSError, csv.Error):
+        return []
+
+
+def upsert_buckets(path, date, buckets):
+    """整日块替换该 date 的所有桶行；只写非零桶，按 bucket_start 升序。
+
+    `buckets` 是 {bucket_start("HH:MM"): 次数}，由 module 用
+    metrics.bucket_label() 转换后传入（store 不依赖 metrics）。
+    """
+    rows = [r for r in read_buckets(path) if r.get("date") and r["date"] != date]
+    for label, count in sorted(buckets.items()):
+        count = int(count)
+        if count <= 0:
+            continue
+        rows.append({"schema_version": SCHEMA_VERSION, "date": date,
+                     "bucket_start": label, "key_press": count})
+    rows.sort(key=lambda r: (r.get("date", ""), r.get("bucket_start", "")))
+    return _atomic_csv(path, BUCKET_FIELDS, rows)
 
 
 # --------------------------------------------------------------------------

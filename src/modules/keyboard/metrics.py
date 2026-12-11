@@ -4,19 +4,18 @@
 单一事实来源:
     计数只存在于 key_counts（键名 -> 次数）。
     press_total 与 9 个类别一律由 derived_totals() 现算，不存储、不缓存。
+    15 分钟分桶只保存「桶号 -> 次数」，与键名明细互不关联（CR-004 §8）。
 
 硬约束:
     - 不 import 任何 Win32 绑定
-    - 不读文件、不取系统时间（时间由参数 ts 传入）
+    - 不读文件、不取系统时间（时间由参数传入）
     - vk 在 key_name() 内转成键名后即丢弃（隐私边界 §1.2）
 """
-
-from collections import deque
 
 CATEGORIES = ("alpha", "digit", "numpad", "punct", "modifier",
               "function", "navigation", "system", "other")
 
-KPM_WINDOW_S = 60.0
+BUCKET_MINUTES = 15
 
 # --------------------------------------------------------------------------
 # 键名表（VK -> 键名）。未收录的 VK 返回 None，即不采集
@@ -106,36 +105,22 @@ def watched_vks():
 # 计数器（§5.3）
 # --------------------------------------------------------------------------
 def new_counters():
-    """{"key_counts": {}, "active_seconds": 0.0, "peak_kpm": 0, "last_ts": None}"""
-    return {"key_counts": {}, "active_seconds": 0.0, "peak_kpm": 0, "last_ts": None}
+    """{"key_counts": {}}。活跃时长与峰值已于 CR-004 删除，改由分桶派生。"""
+    return {"key_counts": {}}
 
 
-def new_kpm_queue():
-    return deque()
+def apply_press(counters, vk, ts=None):
+    """记一次按下。只维护 key_counts，不维护总数与类别。
 
-
-def apply_press(counters, vk, ts, active_gap_s=60.0, kpm_queue=None, track_kpm=True):
-    """记一次按下。只维护 key_counts / 活跃时长 / KPM 队列，不维护总数与类别。"""
+    `ts` 已不参与任何指标（活跃时长与峰值已于 CR-004 删除），
+    保留形参只是让调用方签名不变；不得据此推断活跃时长。
+    """
     name = key_name(vk)
     if name is None:
         return None
 
     counts = counters["key_counts"]
     counts[name] = counts.get(name, 0) + 1
-
-    last = counters["last_ts"]
-    if last is not None:
-        gap = ts - last
-        if gap > 0:
-            counters["active_seconds"] += min(gap, active_gap_s)
-    counters["last_ts"] = ts
-
-    if track_kpm and kpm_queue is not None:
-        kpm_queue.append(ts)
-        while kpm_queue and ts - kpm_queue[0] > KPM_WINDOW_S:
-            kpm_queue.popleft()
-        if len(kpm_queue) > counters["peak_kpm"]:
-            counters["peak_kpm"] = len(kpm_queue)
     return name
 
 
@@ -170,11 +155,11 @@ def rising_edges(prev_state, curr_state):
 
 
 def counters_view(counters):
-    """snapshot.today 结构（§5.2）：派生字段 + 节奏指标。"""
-    view = derived_totals(counters["key_counts"])
-    view["active_min"] = round(float(counters["active_seconds"]) / 60.0, 1)
-    view["peak_kpm"] = int(counters["peak_kpm"])
-    return view
+    """snapshot.today / session 结构（§5.2）：只有派生字段。
+
+    `buckets_active` 由 module 追加（它依赖开关与桶字典，不属于纯计数）。
+    """
+    return derived_totals(counters["key_counts"])
 
 
 def reset_counters(counters):
@@ -185,11 +170,9 @@ def reset_counters(counters):
 
 
 def counters_to_payload(counters):
-    """写入 state.json 的 today/session 段（§6.3）：只有 key_counts 与节奏指标。"""
+    """写入 state.json 的 today/session 段（§6.3）：只有 key_counts。"""
     return {
         "key_counts": {k: int(v) for k, v in sorted(counters["key_counts"].items()) if v > 0},
-        "active_seconds": round(float(counters["active_seconds"]), 1),
-        "peak_kpm": int(counters["peak_kpm"]),
     }
 
 
@@ -198,6 +181,28 @@ def counters_from_payload(payload):
     if not payload:
         return counters
     merge_key_counts(counters["key_counts"], payload.get("key_counts") or {})
-    counters["active_seconds"] = float(payload.get("active_seconds", 0.0))
-    counters["peak_kpm"] = int(payload.get("peak_kpm", 0))
     return counters
+
+
+# --------------------------------------------------------------------------
+# 15 分钟分桶（CR-004 §3）
+# --------------------------------------------------------------------------
+def bucket_of(dt):
+    """本地时间 -> 桶号 0..95。
+
+    用 hour*60+minute 而不是 timestamp()//900：后者在 UTC+5:45 这类
+    非整 15 分钟偏移的时区会整体错位。
+    """
+    return (dt.hour * 60 + dt.minute) // BUCKET_MINUTES
+
+
+def bucket_label(index):
+    """桶号 -> "HH:MM"（00:00 / 00:15 / ... / 23:45）。"""
+    return "%02d:%02d" % (index * BUCKET_MINUTES // 60, index * BUCKET_MINUTES % 60)
+
+
+def bump_bucket(buckets, dt, n=1):
+    """把一次事件累加到 dt 所属的桶，返回桶号。纯整数运算。"""
+    index = bucket_of(dt)
+    buckets[index] = buckets.get(index, 0) + n
+    return index

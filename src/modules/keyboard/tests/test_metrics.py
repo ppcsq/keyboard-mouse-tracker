@@ -117,42 +117,10 @@ class CounterTests(unittest.TestCase):
 
     def test_counters_have_no_redundant_fields(self):
         c = metrics.new_counters()
-        self.assertEqual(set(c), {"key_counts", "active_seconds", "peak_kpm", "last_ts"})
+        self.assertEqual(set(c), {"key_counts"})
         metrics.apply_press(c, 0x41, ts=0.0)
-        self.assertEqual(set(c), {"key_counts", "active_seconds", "peak_kpm", "last_ts"},
-                         "不得出现 press_total 或类别计数器")
-
-    def test_active_seconds_normal(self):
-        c = metrics.new_counters()
-        for i in range(10):                        # 10 次按键，间隔 10 s -> 9 段
-            metrics.apply_press(c, 0x41, ts=float(i * 10))
-        self.assertAlmostEqual(c["active_seconds"], 90.0, places=3)
-
-    def test_active_seconds_capped(self):
-        c = metrics.new_counters()
-        metrics.apply_press(c, 0x41, ts=0.0)
-        metrics.apply_press(c, 0x41, ts=300.0)     # 只计 60 s
-        self.assertAlmostEqual(c["active_seconds"], 60.0, places=3)
-
-    def test_peak_kpm(self):
-        c = metrics.new_counters()
-        q = metrics.new_kpm_queue()
-        for i in range(5):
-            metrics.apply_press(c, 0x41, ts=float(i) * 0.2, kpm_queue=q)
-        self.assertEqual(c["peak_kpm"], 5, "1 s 内 5 次按键 → 峰值恰为 5")
-        for i in range(3):                             # 稀疏按键：窗口内只有 1 次
-            metrics.apply_press(c, 0x41, ts=200.0 + i * 120.0, kpm_queue=q)
-        self.assertEqual(c["peak_kpm"], 5, "峰值只许升不许被稀疏按键改写")
-
-    def test_kpm_window_slides(self):
-        c = metrics.new_counters()
-        q = metrics.new_kpm_queue()
-        for i in range(5):
-            metrics.apply_press(c, 0x41, ts=float(i), kpm_queue=q)
-        peak_before = c["peak_kpm"]
-        metrics.apply_press(c, 0x41, ts=200.0, kpm_queue=q)
-        self.assertEqual(len(q), 1, "过期事件应弹出")
-        self.assertEqual(c["peak_kpm"], peak_before)
+        self.assertEqual(set(c), {"key_counts"},
+                         "不得出现 press_total、类别、活跃时长或峰值字段")
 
     def test_merge_key_counts_adds_per_key(self):
         base = {"A": 3, "Space": 2}
@@ -177,11 +145,34 @@ class CounterTests(unittest.TestCase):
         metrics.apply_press(c, 0x31, ts=0.0)
         metrics.apply_press(c, 0x31, ts=5.0)
         payload = metrics.counters_to_payload(c)
-        self.assertEqual(set(payload), {"key_counts", "active_seconds", "peak_kpm"})
+        self.assertEqual(set(payload), {"key_counts"})
 
         restored = metrics.counters_from_payload(payload)
         self.assertEqual(restored["key_counts"], {"1": 2})
-        self.assertAlmostEqual(restored["active_seconds"], 5.0, places=3)
+
+
+class BucketTests(unittest.TestCase):
+    """CR-004 §3.1：桶号与标签。"""
+
+    def test_bucket_of(self):
+        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 0, 0)), 0)
+        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 9, 14)), 36)
+        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 9, 15)), 37)
+        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
+
+    def test_bucket_label(self):
+        self.assertEqual(metrics.bucket_label(0), "00:00")
+        self.assertEqual(metrics.bucket_label(1), "00:15")
+        self.assertEqual(metrics.bucket_label(37), "09:15")
+        self.assertEqual(metrics.bucket_label(95), "23:45")
+
+    def test_bump_bucket_accumulates(self):
+        buckets = {}
+        dt = datetime(2026, 12, 10, 9, 5)
+        self.assertEqual(metrics.bump_bucket(buckets, dt), 36)
+        metrics.bump_bucket(buckets, dt, 4)
+        self.assertEqual(buckets, {36: 5})
+        self.assertEqual(set(buckets), {36}, "不同桶不得混算")
 
 
 class RisingEdgeTests(unittest.TestCase):
@@ -240,17 +231,25 @@ class StoreTests(unittest.TestCase):
         store.upsert_keys(path, "2026-12-10", {"A": 0, "B": 2})
         self.assertEqual(store.keys_of_date(path, "2026-12-10"), {"B": 2})
 
-    # -- 节奏指标 ---------------------------------------------------------
-    def test_daily_has_no_count_columns(self):
+    # -- 基础层 -----------------------------------------------------------
+    def test_daily_header_is_five_columns(self):
         path = store.daily_path(self.dir)
         c = metrics.new_counters()
         metrics.apply_press(c, 0x41, ts=0.0)
         store.upsert_daily(path, store.build_daily_row(c, "2026-12-10", None, None))
         with open(path, encoding="utf-8-sig") as fh:
             header = fh.readline().strip()
-        self.assertEqual(header, "schema_version,date,active_min,peak_kpm,first_key,last_key")
-        for banned in ("press_total", "alpha", "punct", "keys", "count"):
+        self.assertEqual(header, "schema_version,date,press_total,first_key,last_key")
+        for banned in ("alpha", "punct", "keys", "count"):
             self.assertNotIn(banned, header)
+
+    def test_daily_press_total_derived_from_key_counts(self):
+        path = store.daily_path(self.dir)
+        c = metrics.new_counters()
+        for vk in (0x41, 0x41, 0x31):
+            metrics.apply_press(c, vk, ts=0.0)
+        row = store.build_daily_row(c, "2026-12-10", None, None)
+        self.assertEqual(row["press_total"], 3, "press_total 必须等于 key_counts 之和")
 
     def test_daily_one_row_per_day(self):
         path = store.daily_path(self.dir)
@@ -261,7 +260,27 @@ class StoreTests(unittest.TestCase):
         store.upsert_daily(path, store.build_daily_row(c, "2026-12-10", None, None))
         rows = store.read_daily(path)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(float(rows[0]["active_min"]), 1.0)
+        self.assertEqual(int(rows[0]["press_total"]), 2)
+
+    # -- 分桶 -------------------------------------------------------------
+    def test_buckets_header_and_zero_filter(self):
+        path = store.buckets_path(self.dir)
+        store.upsert_buckets(path, "2026-12-10", {"09:00": 5, "09:15": 0, "09:30": -1})
+        with open(path, encoding="utf-8-sig") as fh:
+            header = fh.readline().strip()
+        self.assertEqual(header, "schema_version,date,bucket_start,key_press")
+        rows = store.read_buckets(path)
+        self.assertEqual([(r["bucket_start"], int(r["key_press"])) for r in rows],
+                         [("09:00", 5)], "零与负数桶不得落盘")
+
+    def test_buckets_upsert_replaces_day_block(self):
+        path = store.buckets_path(self.dir)
+        store.upsert_buckets(path, "2026-12-10", {"09:00": 5, "09:15": 2})
+        store.upsert_buckets(path, "2026-12-11", {"00:00": 1})
+        store.upsert_buckets(path, "2026-12-10", {"09:15": 7})
+        rows = store.read_buckets(path)
+        self.assertEqual([(r["date"], r["bucket_start"], int(r["key_press"])) for r in rows],
+                         [("2026-12-10", "09:15", 7), ("2026-12-11", "00:00", 1)])
 
     # -- 状态 -------------------------------------------------------------
     def test_state_only_key_counts(self):
@@ -271,7 +290,7 @@ class StoreTests(unittest.TestCase):
         store.save_state(path, metrics.counters_to_payload(c),
                          metrics.counters_to_payload(c), "2026-12-10", None, None)
         payload = store.load_state(path)
-        self.assertEqual(set(payload["today"]), {"key_counts", "active_seconds", "peak_kpm"})
+        self.assertEqual(set(payload["today"]), {"key_counts"})
         self.assertEqual(payload["today"]["key_counts"], {"A": 1})
 
     def test_saved_at_uses_injected_clock(self):

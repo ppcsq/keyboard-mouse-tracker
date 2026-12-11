@@ -104,8 +104,11 @@ class ModuleTests(unittest.TestCase):
         cfg = self.mod.default_config()
         self.assertEqual(cfg["mode"], "poll", "默认必须是轮询模式（§2.2）")
         self.assertNotIn("track_key_names", cfg, "该开关已删除（CR-001 §5）")
-        for field in ("enabled", "poll_hz", "active_gap_s", "track_kpm", "count_injected"):
-            self.assertIn(field, cfg)
+        self.assertEqual(set(cfg), {"enabled", "mode", "poll_hz", "bucket_enabled",
+                                    "bucket_minutes", "count_injected"},
+                         "配置项集合必须与 CR-004 §4.1 一致，旧开关不得残留")
+        self.assertFalse(cfg["bucket_enabled"], "分桶默认关闭（隐私，CR-004 §8）")
+        self.assertEqual(cfg["bucket_minutes"], 15)
 
     def test_poll_mode_has_no_hook_and_no_subscription(self):
         self.assertEqual(self.mod.mode, "poll")
@@ -137,9 +140,12 @@ class ModuleTests(unittest.TestCase):
     def test_snapshot_matches_spec(self):
         self.mod._press(0x41, ts=0.0)
         snap = self.mod.snapshot()
-        expected = {"press_total", *metrics.CATEGORIES, "active_min", "peak_kpm"}
+        expected = {"press_total", *metrics.CATEGORIES, "buckets_active"}
         self.assertEqual(set(snap["today"]), expected)
         self.assertEqual(set(snap["session"]), expected)
+        # 分桶关：未采集 -> None（架构 §3.0 语义）
+        self.assertIsNone(snap["today"]["buckets_active"])
+        self.assertIsNone(snap["session"]["buckets_active"])
         # 架构 §6.2：mode / effective_mode / state / error 四字段齐全
         for field in ("first_key", "last_key", "mode", "effective_mode", "state", "error"):
             self.assertIn(field, snap)
@@ -222,15 +228,17 @@ class ModuleTests(unittest.TestCase):
         finally:
             mod.stop()
 
-    def test_hook_mode_missing_ts_uses_perf_counter(self):
-        """事件 ts 为 None 时兜底必须用 perf_counter，不能混入 epoch。"""
+    def test_hook_mode_missing_ts_is_tolerated(self):
+        """事件 ts 为 None 时走 perf_counter 兜底，不得抛异常、计数照常。
+
+        活跃时长已删（CR-004），ts 不再影响任何指标，这里只守不崩与计数。
+        """
         mod, bus = self._hook_module()
         try:
             bus.publish("key.press", {"vk": 0x41, "action": "down", "injected": False, "ts": None})
             bus.publish("key.press", {"vk": 0x41, "action": "up", "injected": False, "ts": None})
             bus.publish("key.press", {"vk": 0x41, "action": "down", "injected": False, "ts": None})
-            active = mod.snapshot()["today"]["active_min"]
-            self.assertLess(active, 0.1, "epoch 兜底会把间隔算成 60 s 量级")
+            self.assertEqual(mod.snapshot()["today"]["press_total"], 2)
         finally:
             mod.stop()
 
@@ -297,8 +305,8 @@ class ModuleTests(unittest.TestCase):
 
         rows = store.read_daily(store.daily_path(self.dir))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(float(rows[0]["active_min"]), 0.3)
-        self.assertNotIn("press_total", rows[0])
+        self.assertEqual(int(rows[0]["press_total"]), 3)
+        self.assertEqual(set(rows[0]), set(store.DAILY_FIELDS), "daily 只许 5 列")
 
         state = store.load_state(store.state_path(self.dir))
         self.assertEqual(state["today"]["key_counts"], {"A": 2, "Space": 1})
@@ -309,6 +317,7 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(os.path.exists(store.keys_path(self.dir)), "不该生成 keys.csv")
         self.assertFalse(os.path.exists(store.daily_path(self.dir)), "不该生成 daily.csv")
         self.assertFalse(os.path.exists(store.state_path(self.dir)), "不该生成 state.json")
+        self.assertFalse(os.path.exists(store.buckets_path(self.dir)), "不该生成 buckets.csv")
 
     def test_no_disk_io_on_press_path(self):
         self.mod._press(0x41, ts=0.0)
@@ -499,6 +508,103 @@ class ModuleTests(unittest.TestCase):
                              {"A": 6}, "昨日行必须原样保留")
         finally:
             self.mod.stop()
+
+
+class BucketTests(unittest.TestCase):
+    """CR-004 §6：15 分钟分桶。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="kbbucket_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.clock = FakeClock(datetime(2026, 12, 10, 9, 0, 0))
+        self.mod = None
+
+    def make_module(self, **cfg):
+        self.mod = kb_module.KeyboardModule(cfg=cfg, bus=FakeBus(), clock=self.clock,
+                                            data_dir=self.dir, read_fn=lambda vk: False,
+                                            platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
+        self.mod.start()
+        self.addCleanup(self.mod.stop)
+        return self.mod
+
+    def read(self):
+        rows = store.read_buckets(store.buckets_path(self.dir))
+        return [(r["date"], r["bucket_start"], int(r["key_press"])) for r in rows]
+
+    def test_分桶边界_23点59分归入23点45桶(self):
+        mod = self.make_module(bucket_enabled=True)
+        self.clock.dt = datetime(2026, 12, 10, 23, 59, 59)
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertEqual(self.read(), [("2026-12-10", "23:45", 1)],
+                         "23:59:59 必须留在当天 23:45 桶，不得越到次日")
+
+    def test_分桶_开关关闭时不产生文件(self):
+        mod = self.make_module()                     # 默认关
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertFalse(os.path.exists(store.buckets_path(self.dir)),
+                         "分桶关：不得产生任何 buckets 文件")
+        self.assertIsNone(mod.snapshot()["today"]["buckets_active"])
+
+    def test_分桶_只写非零桶(self):
+        mod = self.make_module(bucket_enabled=True)
+        self.clock.dt = datetime(2026, 12, 10, 9, 1, 0)
+        mod._press(0x41, ts=0.0)
+        self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertEqual(self.read(), [("2026-12-10", "09:00", 1),
+                                       ("2026-12-10", "09:15", 1)],
+                         "全天空桶不得写成行")
+
+    def test_分桶_跨天清空且不串日(self):
+        mod = self.make_module(bucket_enabled=True)
+        self.clock.dt = datetime(2026, 12, 10, 23, 50, 0)
+        mod._press(0x41, ts=0.0)
+
+        self.clock.dt = datetime(2026, 12, 11, 0, 5, 0)
+        mod.on_rollover(self.clock.dt)
+        self.assertEqual(mod.snapshot()["today"]["buckets_active"], 0, "跨天后今日桶必须清空")
+
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertEqual(self.read(), [("2026-12-10", "23:45", 1),
+                                       ("2026-12-11", "00:00", 1)],
+                         "昨日桶先落盘，今日从 00:00 重新开始")
+
+    def test_分桶_键盘计数之和等于press_total(self):
+        mod = self.make_module(bucket_enabled=True)
+        for minute, count in ((0, 3), (16, 2), (59, 4)):
+            self.clock.dt = datetime(2026, 12, 10, 10, minute, 0)
+            for _ in range(count):
+                mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertEqual(sum(row[2] for row in self.read()), 9)
+        daily = store.read_daily(store.daily_path(self.dir))
+        self.assertEqual(int(daily[0]["press_total"]), 9, "桶计数之和必须等于 press_total")
+
+    def test_分桶_开关中途打开不回填(self):
+        mod = self.make_module()
+        mod._press(0x41, ts=0.0)                     # 09:00，此时关闭
+        self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
+        mod.cfg["bucket_enabled"] = True
+        mod._press(0x41, ts=0.0)
+        mod.save_tables(force=True)
+        self.assertEqual(self.read(), [("2026-12-10", "09:15", 1)],
+                         "打开前的按键不得回填")
+        self.assertEqual(int(store.read_daily(store.daily_path(self.dir))[0]["press_total"]), 2)
+
+    def test_分桶_快照活跃桶数(self):
+        mod = self.make_module(bucket_enabled=True)
+        self.assertEqual(mod.snapshot()["today"]["buckets_active"], 0,
+                         "分桶开但当天无事件 -> 0（观测到 0）")
+        mod._press(0x41, ts=0.0)
+        self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
+        mod._press(0x41, ts=0.0)
+        snap = mod.snapshot()
+        self.assertEqual(snap["today"]["buckets_active"], 2)
+        self.assertEqual(snap["session"]["buckets_active"], 2)
 
 
 if __name__ == "__main__":
