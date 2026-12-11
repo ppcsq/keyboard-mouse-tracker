@@ -70,7 +70,7 @@ PLOT_W = W - LEFT - RIGHT
 PANEL_H = 128
 PANEL_GAP = 70      # 面板间距：要容下上一面的「0」与下一面的标题
 TOP = 42          # 顶部留白要容下「标题 + 峰值刻度」两层，否则首面标题会被裁掉
-XAXIS_H = 38          # 容下「刻度线 6px + 文字」两层
+XAXIS_H = 32          # 刻度线改向上后，下方只剩一行文字
 
 
 # --------------------------------------------------------------------------
@@ -388,16 +388,23 @@ def build_chart_svg(day):
     # 刻度画在整点的桶边界上（不是桶中心），两端正好是轴的左右边缘
     hours = count // BUCKETS_PER_HOUR
     base_hour = first * BUCKET_MINUTES // 60
-    for offset in _tick_hours(hours):
-        cx = LEFT + offset * BUCKETS_PER_HOUR * band
-        # 刻度线：轴线往下探 6px 的一小段，只作定位参考。
-        # 不往上画成网格线——柱子的高度已经很明确了，竖线贯到顶只会挡柱子。
+    # 刻度线按最小粒度画：每个 15 分钟桶边界一条，向上探进绘图区。
+    # 向上而不是向下，是为了让刻度与柱身同一侧、看起来像尺子；不贯成网格线
+    # ——柱高本身已说明量级。落点是桶边界，正好在两根柱子的间隙正中，
+    # 加上柱子两侧各有 0.11 band 的空隙，竖线不会压在柱身上。
+    # 整点用 7px、其余 4px，长短差给出小时节奏，不靠加粗区分。
+    for index in range(count + 1):
+        cx = LEFT + index * band
+        length = 7 if index % BUCKETS_PER_HOUR == 0 else 4
         out.append('<line x1="%.1f" y1="%d" x2="%.1f" y2="%d" '
                    'stroke="var(--axis)" stroke-width="1"/>'
-                   % (cx, axis_y, cx, axis_y + 6))
+                   % (cx, axis_y, cx, axis_y - length))
+
+    for offset in _tick_hours(hours):
+        cx = LEFT + offset * BUCKETS_PER_HOUR * band
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="middle">%s</text>'
-                   % (cx, axis_y + 24, minutes_label((base_hour + offset) * 60)))
+                   % (cx, axis_y + 18, minutes_label((base_hour + offset) * 60)))
     out.append('</svg>')
     return "".join(out)
 
