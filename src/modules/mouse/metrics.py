@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mouse 模块纯计算逻辑（对应 docs/20-mouse.md，CR-004 后的口径）。
+"""mouse 模块纯计算逻辑（对应 docs/20-mouse.md）。
 
 单一事实来源:
     移动：move_px 是事实；screen_m / hand_m 由换算函数在落盘与 snapshot 时现算

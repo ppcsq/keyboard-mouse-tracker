@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mouse 模块落盘逻辑（对应 docs/20-mouse.md §4 / §8，CR-004 后的列集）。
+"""mouse 模块落盘逻辑（对应 docs/20-mouse.md §3 / §7）。
 
 三个文件、两种频率：
     data/mouse_daily.csv     一天一行，13 列（移动 + 点击合并），10 min + 跨天 + stop

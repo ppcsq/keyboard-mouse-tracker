@@ -3,7 +3,7 @@
 
 只守会悄悄坏掉的东西：
     1. 配置合并语义（用户值优先、补缺失键、保留未知键）
-    2. 全局开关不得漏进模块段落（CR-004 §4.4 的历史 bug）
+    2. 全局开关不得漏进模块段落（历史 bug）
     3. 损坏配置隔离，不阻断启动
     4. EventBus 惰性建键（hook 误判的根因）、订阅者异常隔离
     5. 跨天只挪墙钟，monotonic 不动
@@ -58,7 +58,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(on_disk["keyboard"]["mine"], "keep")
 
     def test_全局开关不落进模块段落(self):
-        """CR-004 §4.4：bucket_* 唯一来源是 global，模块段落里不得出现。"""
+        """bucket_* 唯一来源是 global，模块段落里不得出现。"""
         cfg = Config.load(self.path, LOGGER)
         section = cfg.register_module("mouse", {"enabled": True,
                                                "bucket_enabled": False,

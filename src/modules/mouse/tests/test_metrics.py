@@ -41,7 +41,7 @@ def walk(points, interval=0.031, move=None):
 
 
 class MoveDistanceTests(unittest.TestCase):
-    """删段切分后的距离口径：逐帧累加 + 只保留跳变过滤（CR-004 §4.6）。"""
+    """删段切分后的距离口径：逐帧累加 + 只保留跳变过滤。"""
 
     def test_按帧间欧氏距离累加而非直线距离(self):
         # 直角路径 (0,0)->(3,0)->(3,4)：帧间累计 7，起止直线 5

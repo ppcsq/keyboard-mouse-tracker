@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""C 模块：键盘输入统计（对应 docs/12-keyboard.md 修订版 + CR-keyboard-001 §5）。
+"""键盘模块：按键计数、分类派生、15 分钟分桶（规格见 docs/12-keyboard.md）。
 
 两种采集模式（§2）:
     poll（默认）: GetAsyncKeyState 定时轮询上升沿，**不安装任何钩子**，对杀软友好
@@ -15,7 +15,7 @@
 隐私（§1.2 修订版）:
     落盘只有键名与次数；vk 在 metrics.key_name() 内转成键名后即丢弃。
     不记录顺序、不记录时间戳、不做组合键识别。
-    15 分钟分桶只存桶内按键总数，不与键名关联（CR-004 §8）。
+    15 分钟分桶只存桶内按键总数，不与键名关联。
 """
 
 import ctypes
@@ -71,7 +71,7 @@ class Poller(threading.Thread):
         self._on_error = on_error
 
     def run(self):
-        """采样循环。任何异常都不得让线程退出（CR-keyboard-002 裁决 5）。
+        """采样循环。任何异常都不得让线程退出。
 
         线程静默死亡比崩溃更糟：托盘会继续显示"正常"和最后一次的数值，
         用户以为在统计，实际已停。异常交给 on_error 变成 state=error。
@@ -125,7 +125,7 @@ class KeyboardModule:
             "enabled": True,
             "mode": "poll",              # "poll" | "hook"
             "poll_hz": 50,
-            "bucket_enabled": False,     # 15 分钟分桶默认关（隐私：作息指纹，CR-004 §8）
+            "bucket_enabled": False,     # 15 分钟分桶默认关（隐私：作息指纹）
             "bucket_minutes": 15,
             "count_injected": False,     # 仅 hook 模式有效
         }
@@ -175,7 +175,7 @@ class KeyboardModule:
         self._next_tables = 0.0
         self._next_rollover = 0.0
         self._started = False
-        # 从磁盘继承只在本进程首次 start 发生一次（CR-keyboard-002 裁决 1）
+        # 从磁盘继承只在本进程首次 start 发生一次
         self._restored = False
 
     @property
@@ -207,7 +207,7 @@ class KeyboardModule:
         """幂等启动。
 
         从磁盘继承**只在本进程首次 start** 发生一次：托盘"暂停/继续"是常规操作，
-        每次 start 都重新合并 state.json 会把当日计数翻倍（CR-keyboard-002 裁决 1）。
+        每次 start 都重新合并 state.json 会把当日计数翻倍。
         恢复时若已跨天，走 on_rollover 结算旧日、清零今日。
         """
         if self._started:
@@ -325,7 +325,7 @@ class KeyboardModule:
     def _on_key_event(self, event):
         """hook 模式：订阅 key.press。自动重复用按键状态集合去除（§4.1）。
 
-        TODO(CR-keyboard-002 裁决 5)：`_down` 无超时清理。某键的 up 事件丢失时
+        TODO：`_down` 无超时清理。某键的 up 事件丢失时
         该键会一直不计，直到跨天或重启。hook 模式至今未启用（HookHost 未落地），
         清理逻辑无法验证，故先记录不实现。
         """
@@ -422,7 +422,7 @@ class KeyboardModule:
         """定时落盘检查：state 与 tables 各按自己的周期（§6.4）。
 
         跨天检查按 ROLLOVER_CHECK_S 门控：每帧 `strftime` 折合约 0.09 个百分点，
-        而日期只有落到落盘节拍上才有意义（CR-keyboard-002 裁决 3）。
+        而日期只有落到落盘节拍上才有意义。
         异常一律转成 error，并在下一次成功时自动恢复（裁决 5）。
         """
         now = self._mono()
@@ -483,7 +483,7 @@ class KeyboardModule:
 
     # -- 内部 ------------------------------------------------------------
     def _restore(self):
-        """从 state.json 继承（**只在本进程首次 start 调用**，见 CR-002 裁决 1）。
+        """从 state.json 继承（**只在本进程首次 start 调用**，）。
 
         跨日一律不继承 today：昨日计数绝不写进今日行（first/last 一并清空）。
         只按日统计，没有"本次开机"段可继承（2026-12-11 去掉 session）。

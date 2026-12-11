@@ -10,7 +10,7 @@
 写入:
     - 先写 .tmp 再 os.replace 原子替换
     - 只在落盘时机（30 s / 跨天 / stop）调用，绝不在按键热路径内
-    - 当日 key_counts 为空时不写任何行（CR-001 §5 强制项）
+    - 当日 key_counts 为空时不写任何行（强制项）
 """
 
 import csv
@@ -25,7 +25,7 @@ BUCKETS_NAME = "keyboard_buckets.csv"
 STATE_NAME = "keyboard_state.json"
 
 KEYS_FIELDS = ["schema_version", "date", "key", "count"]
-# §6.2 + CR-004 §2.1：基础层只留总数与作息；press_total 与 keys.csv 同一时刻现算
+# 基础层只留总数与作息；press_total 与 keys.csv 同一时刻现算
 DAILY_FIELDS = ["schema_version", "date", "press_total", "first_key", "last_key"]
 BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "key_press"]
 
@@ -134,7 +134,7 @@ def upsert_daily(path, row):
 
 
 # --------------------------------------------------------------------------
-# 可选层：15 分钟分桶（CR-004 §3）
+# 可选层：15 分钟分桶
 # --------------------------------------------------------------------------
 def read_buckets(path):
     try:
@@ -202,7 +202,7 @@ def save_state(path, today_payload, day, first_key, last_key, extra=None, now_fn
     """写 state.json。`now_fn` 用于注入时钟（默认取系统时间）。
 
     `saved_at` 必须可注入：否则落盘相关测试会变成时间竞态，
-    且改系统时间时它会与 `date` 不一致（CR-keyboard-002 裁决 5）。
+    且改系统时间时它会与 `date` 不一致。
 
     只按日统计：**没有 session 段**（2026-12-11 去掉"本次开机"）。
     """

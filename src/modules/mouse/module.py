@@ -103,7 +103,7 @@ class MouseModule:
             "dpi_is_estimate": True,
             "pointer_scale": 1.0,
             "high_precision": False,       # 需要 platform_win/rawinput.py
-            "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹，见 CR-004 §8）
+            "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹）
             "bucket_minutes": 15,
             "flush_state_s": DEFAULT_STATE_FLUSH_S,
             "flush_table_s": DEFAULT_TABLE_FLUSH_S,

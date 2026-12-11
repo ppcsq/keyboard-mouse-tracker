@@ -141,7 +141,7 @@ class ModuleTests(unittest.TestCase):
             mod.stop()
 
     def test_modifier_counted_once(self):
-        """一次左 Shift 只计 1：通用键 0x10 已移出白名单（CR-002 裁决 2）。"""
+        """一次左 Shift 只计 1：通用键 0x10 已移出白名单。"""
         self.mod._press(0xA0, ts=0.0)
         snap = self.mod.snapshot()["today"]
         self.assertEqual(self.mod._today["key_counts"], {"LShift": 1})
@@ -177,7 +177,7 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(state["today"]["key_counts"], {"A": 2, "Space": 1})
 
     def test_empty_day_writes_nothing(self):
-        """当日未按键 → 四个文件都不写（CR-001 §5、§6.3）。"""
+        """当日未按键 → 四个文件都不写。"""
         self.mod.save_tables(force=True); self.mod.save_state_only()
         self.assertFalse(os.path.exists(store.keys_path(self.dir)), "不该生成 keys.csv")
         self.assertFalse(os.path.exists(store.daily_path(self.dir)), "不该生成 daily.csv")
@@ -318,7 +318,7 @@ class ModuleTests(unittest.TestCase):
 
 
 class BucketTests(unittest.TestCase):
-    """CR-004 §6：15 分钟分桶。"""
+    """15 分钟分桶。"""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="kbbucket_")

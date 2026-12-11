@@ -39,7 +39,7 @@ class KeyNameTests(unittest.TestCase):
 
     def test_watched_vks_is_111(self):
         vks = metrics.watched_vks()
-        self.assertEqual(len(vks), 111, "白名单应为 111 个 VK（CR-keyboard-002 裁决 2）")
+        self.assertEqual(len(vks), 111, "白名单应为 111 个 VK")
         self.assertEqual(len(vks), len(set(vks)))
         self.assertNotIn(0xFE, vks)
         self.assertIn(0x5D, vks, "Menu 是真实按键，不得为凑数裁掉")
@@ -110,7 +110,7 @@ class CounterTests(unittest.TestCase):
 
 
 class BucketTests(unittest.TestCase):
-    """CR-004 §3.1：桶号。"""
+    """桶号与标签。"""
 
     def test_bucket_of(self):
         self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 0, 0)), 0)
