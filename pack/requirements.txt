@@ -1,0 +1,11 @@
+# 运行期依赖只有这两个（外加 pystray 依赖的 six）。
+# 锁死版本：换版本要重新跑 pack/build.py 并看一眼托盘图标和菜单是否还正常。
+#
+# pystray 0.19.5 是当前最新，Windows 后端走 ctypes 调 Shell_NotifyIcon，
+# 不需要 pywin32，也不需要额外 DLL。
+pystray==0.19.5
+
+# Pillow 只用来画托盘图标（ImageDraw 画键帽和鼠标轮廓），不用字体、不用 WebP、
+# 不做图像编解码。--slim 想裁它的话，_imagingft/_webp/_imagingcms 都能删，
+# 但先确认 ui/tray.py 没有 ImageFont 调用。
+Pillow==10.2.0
