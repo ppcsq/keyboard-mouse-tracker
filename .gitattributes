@@ -1,0 +1,8 @@
+# 仓库内统一按 LF 存储，工作区检出为 CRLF。
+# 不依赖 core.autocrlf（那是本地配置，换机器就丢）。
+# 加这条之后，即使某个工具把文件写成 LF，git 比较时也会规范化掉，
+# 不会再出现「整文件重写」这种 diff 噪音。
+* text=auto eol=crlf
+
+# cmd 批处理必须是 CRLF，双保险（auto 对 .cmd 也能识别，但显式更清楚）
+*.cmd text eol=crlf
