@@ -40,16 +40,31 @@ def import_error():
 
 
 def _make_icon(paused=False):
-    """运行时绘制图标，不依赖外部图片资源（分发时少一个易丢的文件）。"""
+    """运行时绘制图标，不依赖外部图片资源（分发时少一个易丢的文件）。
+
+    画的是「键盘 + 鼠标」两件设备，不是鼠标指针——本程序同时采集两者，
+    用一个光标箭头会被读成"只监控鼠标"。
+
+    取舍：托盘实际显示 16×16，画布 64×64 缩到 1/4 后只剩轮廓。所以两件设备
+    的**形态差异**比细节重要——键盘宽扁带格、鼠标竖长带中缝，缩小后仍能分出
+    左宽右窄两块，不会糊成一团。键帽也只能画 3 行，再多就成一片深色。
+    """
     img = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     body = (150, 150, 158, 255) if paused else (240, 244, 250, 255)
     edge = (60, 62, 70, 255)
 
-    # 光标箭头（经典指针轮廓），按 64×64 归一化后放大
-    pts = [(14, 6), (14, 44), (24, 35), (31, 52), (40, 48), (33, 31), (48, 31)]
-    draw.polygon(pts, fill=body, outline=edge)
+    # 键盘：宽扁外框 + 3×3 键帽（缩到 16px 时读作"一片格子的方块"）
+    draw.rounded_rectangle([2, 14, 38, 50], radius=4, fill=body, outline=edge, width=3)
+    for y in (20, 29, 38):
+        for i in range(3):
+            x = 8 + i * 10
+            draw.rounded_rectangle([x, y, x + 7, y + 5], radius=1, fill=edge)
+
+    # 鼠标：竖长圆角 + 中缝（一眼区别于左边的宽扁块）
+    draw.rounded_rectangle([44, 18, 60, 46], radius=8, fill=body, outline=edge, width=3)
+    draw.line([(52, 22), (52, 31)], fill=edge, width=3)
 
     if paused:
         # 暂停态：右下角画一条斜杠，一眼可辨"没在记录"
