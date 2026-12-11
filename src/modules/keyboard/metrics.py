@@ -20,7 +20,17 @@ BUCKET_MINUTES = 15
 # --------------------------------------------------------------------------
 # 键名表（VK -> 键名）。未收录的 VK 返回 None，即不采集
 # --------------------------------------------------------------------------
+# 小键盘：Num0–Num9 加五个运算符。原先只取了 range(0x60, 0x6A)，正好停在
+# Num9，把挨着的加减乘除点截掉了——它们不是采不到，是名单漏了。
+# 0x6C (VK_SEPARATOR) 不收：104 布局上没有这个键，主流键盘也不上报。
+NUMPAD_VKS = frozenset(set(range(0x60, 0x70)) - {0x6C})
+
 _NAMED_VKS = {
+    # 小键盘运算符。必须带 Num 前缀：叫 "-" 会与主键区 0xBD 合并成一行，
+    # 图上看着正常，次数却是两个键之和（0xC0 与 0xDF 曾同时映射为 "`"，
+    # 同一类错误）。0x6F 尤其注意：key_name 里 F 区是 0x70 起算，
+    # 0x6F 落在区间外才不会变成 "F0"。
+    0x6A: "Num*", 0x6B: "Num+", 0x6D: "Num-", 0x6E: "Num.", 0x6F: "Num/",
     # 编辑 / 空白
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x20: "Space",
     # 修饰键：只收左右专用键（0xA0-0xA5）
@@ -71,8 +81,8 @@ def category_of(key):
             return "alpha"
         if key.isdigit():
             return "digit"
-    if key.startswith("Num") and key[3:].isdigit():
-        return "numpad"
+    if key.startswith("Num") and len(key) > 3:
+        return "numpad"          # Num0–Num9 与 Num* Num+ Num- Num. Num/；"Num" 本身归 system
     if key.startswith("F") and key[1:].isdigit():
         return "function"
     if key in _PUNCT_NAMES:
@@ -89,14 +99,15 @@ def category_of(key):
 def watched_vks():
     """轮询白名单：显式 111 个，不退化成 0-255 全扫（§5.1、§3.4）。
 
-    26 alpha + 10 digit + 10 numpad + 24 function + 17 标点/编辑
-    + 8 修饰（左右专用 + Win）+ 11 导航（含 Menu）+ 5 系统 = 111
+    26 alpha + 10 digit + 15 numpad + 24 function + 17 标点/编辑
+    + 8 修饰（左右专用 + Win）+ 11 导航（含 Menu）+ 5 系统 = 116
 
     原则：数字跟随键集，不得为了凑数裁掉真实按键。键名必须两两唯一，
     否则两个 VK 会合并成一行（0xC0 与 0xDF 曾同时映射为 "`"）。
     通用修饰键 0x10/0x11/0x12 已移除，见 `_NAMED_VKS` 注释。
     """
-    vks = set(range(0x41, 0x5B)) | set(range(0x30, 0x3A)) | set(range(0x60, 0x6A)) | set(range(0x70, 0x88))
+    vks = set(range(0x41, 0x5B)) | set(range(0x30, 0x3A)) | set(range(0x70, 0x88))
+    vks |= set(NUMPAD_VKS)
     vks |= set(_NAMED_VKS)
     return sorted(vks)
 

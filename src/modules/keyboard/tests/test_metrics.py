@@ -37,9 +37,9 @@ class KeyNameTests(unittest.TestCase):
         self.assertEqual(metrics.key_name(0x20), "Space")
         self.assertIsNone(metrics.key_name(0xFE), "未收录的 VK 必须返回 None")
 
-    def test_watched_vks_is_111(self):
+    def test_watched_vks_is_116(self):
         vks = metrics.watched_vks()
-        self.assertEqual(len(vks), 111, "白名单应为 111 个 VK")
+        self.assertEqual(len(vks), 116, "白名单应为 116 个 VK")
         self.assertEqual(len(vks), len(set(vks)))
         self.assertNotIn(0xFE, vks)
         self.assertIn(0x5D, vks, "Menu 是真实按键，不得为凑数裁掉")
@@ -48,9 +48,32 @@ class KeyNameTests(unittest.TestCase):
             self.assertIsNone(metrics.key_name(vk), "通用修饰键不得再有键名")
         for vk in (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5):
             self.assertIn(vk, vks, "左右专用修饰键必须保留")
+        # 小键盘运算符：原先 name 只取 range(0x60, 0x6A)（正好停在 Num9），
+        # 五个运算符被截掉，图上只能画虚线框。它们不是采不到。
+        for vk in (0x6A, 0x6B, 0x6D, 0x6E, 0x6F):
+            self.assertIn(vk, vks, "小键盘运算符必须采集")
+        self.assertNotIn(0x6C, vks, "VK_SEPARATOR 在 104 布局上没有对应键")
+
+    def test_小键盘键名不与主键区重名(self):
+        """0x6D/0x6E/0x6F 与主键区 0xBD/0xBE/0xBF 是同一个符号。
+
+        若都叫 "-" / "." / "/"，两个 VK 会合并成一行：图上看着正常，
+        次数却是两键之和。必须加 Num 前缀。
+        """
+        pairs = [(0x6A, "Num*"), (0x6B, "Num+"), (0x6D, "Num-"),
+                 (0x6E, "Num."), (0x6F, "Num/")]
+        for vk, expected in pairs:
+            self.assertEqual(metrics.key_name(vk), expected)
+            self.assertEqual(metrics.category_of(expected), "numpad")
+        self.assertEqual(metrics.key_name(0x6F), "Num/",
+                         "0x6F 落在 F 区（0x70 起算）之外，不得变成 F0")
+        for main_vk, num_vk in ((0xBD, 0x6D), (0xBE, 0x6E), (0xBF, 0x6F)):
+            self.assertNotEqual(metrics.key_name(main_vk), metrics.key_name(num_vk))
+        self.assertEqual(metrics.category_of(metrics.key_name(0x90)), "system",
+                         "NumLock 的键名就是 Num，不能因为前缀相同被归进 numpad")
 
     def test_key_names_are_unique(self):
-        """111 个 VK 必须产生同样多的键名，否则两键次数会被合并。"""
+        """116 个 VK 必须产生同样多的键名，否则两键次数会被合并。"""
         vks = metrics.watched_vks()
         names = [metrics.key_name(vk) for vk in vks]
         self.assertNotIn(None, names, "白名单里的 VK 都必须有键名")

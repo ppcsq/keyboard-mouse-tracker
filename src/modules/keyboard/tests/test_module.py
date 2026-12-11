@@ -176,6 +176,21 @@ class ModuleTests(unittest.TestCase):
         state = store.load_state(store.state_path(self.dir))
         self.assertEqual(state["today"]["key_counts"], {"A": 2, "Space": 1})
 
+    def test_numpad_operators_are_counted(self):
+        """小键盘的五个运算符必须落盘成 Num* / Num+ / Num- / Num. / Num/。
+
+        白名单原先只取 range(0x60, 0x6A)（正好停在 Num9），运算符全被截掉，
+        报表上只能画虚线框。这条守的是"名单漏了"——把它补回来后如果又有人
+        收缩区间，这里会红，而不是等一整天数据都没有才发现。
+        """
+        for vk in (0x6A, 0x6B, 0x6D, 0x6E, 0x6F):
+            self.mod._press(vk, ts=0.0)
+        self.mod.save_tables(force=True); self.mod.save_state_only()
+
+        keys = store.keys_of_date(store.keys_path(self.dir), "2026-12-10")
+        self.assertEqual(keys, {"Num*": 1, "Num+": 1, "Num-": 1,
+                                "Num.": 1, "Num/": 1})
+
     def test_empty_day_writes_nothing(self):
         """当日未按键 → 四个文件都不写。"""
         self.mod.save_tables(force=True); self.mod.save_state_only()
