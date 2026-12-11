@@ -20,6 +20,7 @@ GLOBAL_DEFAULTS = {
     "log_level": "warn",        # debug / info / warn / error
     "paused": False,            # 启动时是否处于暂停状态
     "single_instance": True,    # 防止重复启动导致双倍计数
+    "autostart": True,          # 用户意图；启动时同步到「启动」文件夹
     # 分时段统计：一个开关管两个模块，装配时由 main 注入模块 cfg。
     "bucket_enabled": True,
     "bucket_minutes": 15,

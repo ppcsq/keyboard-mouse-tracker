@@ -301,7 +301,7 @@ class App:
             {"key": "global.autostart",
              "label": "开机自启",
              "type": "bool",
-             "value": autostart_enabled()},
+             "value": bool(self.cfg.global_section.get("autostart", True))},
         ]
 
     def set_setting(self, key, value):
@@ -310,9 +310,15 @@ class App:
             self.set_bucket_enabled(value)
             return
         if key == "global.autostart":
-            set_autostart(value)
+            self.set_autostart(value)
             return
         raise KeyError("未知设置项: %s" % key)
+
+    def set_autostart(self, enabled):
+        enabled = bool(enabled)
+        self.cfg.set_global("autostart", enabled)
+        _safe_save(self.cfg, self.logger)
+        set_autostart(enabled)
 
     def set_bucket_enabled(self, enabled):
         """写配置并让已装配模块立即生效，不重启模块。"""
@@ -532,17 +538,6 @@ def _autostart_command():
     return '@echo off\r\nstart "" "%s" "%s"\r\n' % (py, entry)
 
 
-def autostart_enabled():
-    path = _autostart_path()
-    if not path or not os.path.isfile(path):
-        return False
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            return ROOT.lower() in fh.read().lower()
-    except OSError:
-        return False
-
-
 def set_autostart(enabled):
     path = _autostart_path()
     if path is None:
@@ -656,6 +651,10 @@ def main():
             logger.warning("已有实例在运行，本次启动退出（避免双倍计数）")
             _notify_already_running()
             return 2
+    try:
+        set_autostart(bool(cfg.global_section.get("autostart", True)))
+    except (OSError, RuntimeError):
+        pass
     try:
         app = App(cfg, logger).build()
         _safe_save(cfg, logger)

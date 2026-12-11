@@ -294,7 +294,7 @@ class KeyboardTests(unittest.TestCase):
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
         self.assertIn("键盘键位", html)
         self.assertIn("A · 120 次", html)                    # 悬停提示里有次数
-        self.assertIn("bucket_enabled", html)                # 柱状图仍是提示块
+        self.assertIn("该日没有分桶数据", html)                # 柱状图仍是提示块
 
 
 if __name__ == "__main__":
