@@ -75,7 +75,22 @@ def _section(title, lines, state):
     return {"title": title, "lines": lines, "state": normalize_state(state)}
 
 
-def _fmt_mouse(snap):
+def _active_text(buckets_active, bucket_minutes):
+    """桶数 -> 人话。None = 分桶关（未采集），0 = 观测到 0（架构 §3.0）。"""
+    if buckets_active is None:
+        return None
+    minutes = int(buckets_active) * max(1, int(bucket_minutes))
+    if minutes <= 0:
+        return "0 分钟"
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return "%d 小时 %d 分（%d 个桶）" % (hours, rest, buckets_active)
+    if hours:
+        return "%d 小时（%d 个桶）" % (hours, buckets_active)
+    return "%d 分钟（%d 个桶）" % (rest, buckets_active)
+
+
+def _fmt_mouse(snap, bucket_minutes=15):
     """合并后的 mouse 模块（移动 + 点击），对应 docs/20-mouse.md §6。"""
     today = snap.get("today") or {}
     session = snap.get("session") or {}
@@ -89,6 +104,9 @@ def _fmt_mouse(snap):
         approx = "约" if move.get("hand_mode") == "estimate" else ""
         lines.append("今日 光标行程 %s · 手部%s%s"
                      % (_m(move.get("screen_m")), approx, _m(move.get("hand_m"))))
+        active = _active_text(move.get("buckets_active"), bucket_minutes)
+        if active:
+            lines.append("今日 活跃 %s" % active)
     else:
         lines.append("今日 光标行程 未采集")
 
@@ -96,8 +114,7 @@ def _fmt_mouse(snap):
         lines.append("今日 点击 %s 次（左 %s / 右 %s / 中 %s）"
                      % (_num(click.get("total")), _num(click.get("left")),
                         _num(click.get("right")), _num(click.get("middle"))))
-        lines.append("今日 双击 %s 次 · 滚轮 %s"
-                     % (_num(click.get("double")), _num(click.get("wheel"))))
+        lines.append("今日 双击 %s 次" % _num(click.get("double")))
     else:
         lines.append("今日 点击 未采集")
 
@@ -116,13 +133,14 @@ def _fmt_mouse(snap):
     return _section("鼠标", lines, snap.get("state"))
 
 
-def _fmt_keyboard(snap):
+def _fmt_keyboard(snap, bucket_minutes=15):
     today = snap.get("today") or {}
     session = snap.get("session") or {}
-    lines = ["今日 按键 %s 次" % _num(today.get("press_total")),
-             "今日 活跃 %.1f 分钟 · 峰值 %s KPM"
-             % (float(today.get("active_min") or 0.0), _num(today.get("peak_kpm"))),
-             "本次开机 按键 %s 次" % _num(session.get("press_total"))]
+    lines = ["今日 按键 %s 次" % _num(today.get("press_total"))]
+    active = _active_text(today.get("buckets_active"), bucket_minutes)
+    if active:
+        lines.append("今日 活跃 %s" % active)
+    lines.append("本次开机 按键 %s 次" % _num(session.get("press_total")))
     if snap.get("state") in ("degraded", "error") and snap.get("error"):
         lines.append("状态 %s：%s" % (snap.get("state"), snap.get("error")))
     return _section("键盘", lines, snap.get("state"))
@@ -173,8 +191,14 @@ class App:
 
             defaults = cls.default_config()
             section = self.cfg.register_module(name, defaults)
+            # 分时段统计是全局开关：注入到模块 cfg，但不写回 config.json
+            # （模块仍只读自己的 section，config.json 里只有 global 一份开关）
+            module_cfg = dict(section)
+            for key in ("bucket_enabled", "bucket_minutes"):
+                if key in self.cfg.global_section:
+                    module_cfg[key] = self.cfg.global_section[key]
             try:
-                instance = cls(cfg=section, bus=self.bus, clock=self.clock,
+                instance = cls(cfg=module_cfg, bus=self.bus, clock=self.clock,
                                storage=self.storage, platform_ctx=self.platform_ctx,
                                data_dir=self.data_dir)
             except Exception as exc:
@@ -275,6 +299,7 @@ class App:
     def ui_model(self):
         """转成 tray 需要的纯文本模型。"""
         snapshot = self.snapshot_all()
+        bucket_minutes = int(self.cfg.global_section.get("bucket_minutes", 15) or 15)
         sections = []
         for name in self._order:
             formatter = FORMATTERS.get(name)
@@ -285,7 +310,7 @@ class App:
             if self._paused:
                 snap = dict(snap)
                 snap["state"] = "disabled"
-            sections.append(formatter(snap))
+            sections.append(formatter(snap, bucket_minutes))
         return {
             "tooltip": self._tooltip(snapshot),
             "sections": sections,

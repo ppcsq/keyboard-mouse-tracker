@@ -247,9 +247,10 @@ class ModuleAdapterTests(unittest.TestCase):
         snap = m.snapshot()
         self.assertEqual(set(snap["today"]), {"move", "click"})
         self.assertEqual(set(snap["today"]["move"]),
-                         {"screen_px", "screen_m", "hand_m", "hand_mode", "segments"})
+                         {"move_px", "screen_m", "hand_m", "hand_mode", "buckets_active"})
         self.assertEqual(snap["today"]["move"]["hand_mode"], "estimate")
-        self.assertIsNone(snap["today"]["click"]["wheel"], "poll 未采滚轮 -> None，不是 0")
+        self.assertIsNone(snap["today"]["move"]["buckets_active"], "分桶默认关 -> None")
+        self.assertNotIn("wheel", snap["today"]["click"], "滚轮列已删（poll 采不到）")
         self.assertEqual(snap["mode"], "poll")
         self.assertEqual(snap["effective_mode"], "poll")
 
