@@ -54,6 +54,16 @@ MUTEX_NAME = "Local\\input-tracker-singleton"
 # --------------------------------------------------------------------------
 # 格式化（UI 只接收文本，不认识模块字段）
 # --------------------------------------------------------------------------
+def _say(text):
+    """pythonw 下 sys.stdout 为 None，print 会抛 AttributeError 直接弄死进程。"""
+    stream = getattr(sys, "stdout", None)
+    if stream is not None:
+        try:
+            print(text)
+        except OSError:
+            pass
+
+
 def _num(value):
     """千分位；None 原样返回，UI 据此显示"未采集"。"""
     if value is None:
@@ -587,7 +597,7 @@ def main(argv=None):
         handle = acquire_single_instance()
         if handle is False:
             logger.warning("已有实例在运行，本次启动退出（避免双倍计数）")
-            print("input-tracker 已在运行。")
+            _say("input-tracker 已在运行。")
             return 2
     try:
         app = App(cfg, logger).build()
@@ -612,5 +622,27 @@ def main(argv=None):
         release_single_instance(handle)
 
 
+def _run():
+    """pythonw 没有控制台，未捕获异常会让进程静默消失、日志里一个字都没有。
+
+    所以入口必须自己兜住：主线程异常、子线程异常、以及 SystemExit 之外的
+    一切，全部落到 logs/app.log，下次排查才有据可查。
+    """
+    logger = setup_logging("info", LOG_DIR)
+
+    def on_uncaught(exc_type, exc, tb):
+        logger.error("未捕获异常", exc_info=(exc_type, exc, tb))
+
+    sys.excepthook = on_uncaught
+    threading.excepthook = lambda a: on_uncaught(a.exc_type, a.exc_value, a.exc_traceback)
+    try:
+        return main()
+    except SystemExit:
+        raise
+    except BaseException:
+        logger.exception("主循环异常退出")
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run())
