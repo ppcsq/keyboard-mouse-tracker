@@ -300,9 +300,12 @@ class MainAssemblyTests(unittest.TestCase):
     def test_缺失模块不阻断启动(self):
         cfg = Config.load(self.cfg_path, LOGGER)
         app = app_main.App(cfg, LOGGER, data_dir=self.td.name)
-        self.assertIn("mouse_move", app_main.MODULE_REGISTRY[0])
+        self.assertEqual(app_main.MODULE_REGISTRY[0][0], "mouse")
         app.build()
-        self.assertIn("mouse_move", app.missing)        # A 尚未迁移
+        # mouse 合并模块尚未落地；此时必须回退加载旧的 mouse_click，否则点击统计断档
+        self.assertIn("mouse", app.missing)
+        self.assertIn("mouse_click", app.modules)
+        self.assertNotIn("mouse", app.modules)
 
     def test_状态收敛四态(self):
         self.assertEqual(normalize_state("degraded"), "degraded")

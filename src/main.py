@@ -38,11 +38,15 @@ from core.errors import normalize_state                                     # no
 from platform_win import PlatformContext, probe_screen                      # noqa: E402
 
 # 模块注册表：新增模块只改这里，main 与 UI 不改
+# 过渡期策略：`mouse` 合并模块优先；它尚未落地时回退到旧的 `mouse_click`（只保留点击）。
+# 两个同时加载会各轮询一遍鼠标按键，导致双倍计数，故必须互斥。
 MODULE_REGISTRY = (
-    ("mouse_move", "modules.mouse_move.module", "MouseMoveModule"),
+    ("mouse", "modules.mouse.module", "MouseModule"),
     ("mouse_click", "modules.mouse_click.module", "MouseClickModule"),
     ("keyboard", "modules.keyboard.module", "KeyboardModule"),
 )
+# 前者的存在会抑制后者加载
+SUPERSEDES = {"mouse": ("mouse_click",)}
 
 TICK_INTERVAL_S = 2.0          # 一次 tick 做：跨天检查 + 托盘刷新
 MUTEX_NAME = "Local\\input-tracker-singleton"
@@ -90,6 +94,47 @@ def _fmt_mouse_click(snap):
     return _section("鼠标点击", lines, snap.get("state"))
 
 
+def _fmt_mouse(snap):
+    """合并后的 mouse 模块（移动 + 点击），对应 docs/20-mouse.md §6。"""
+    today = snap.get("today") or {}
+    session = snap.get("session") or {}
+    move = today.get("move")
+    click = today.get("click")
+    s_move = session.get("move") or {}
+    s_click = session.get("click") or {}
+
+    lines = []
+    if move:
+        approx = "约" if move.get("hand_mode") == "estimate" else ""
+        lines.append("今日 光标行程 %s · 手部%s%s"
+                     % (_m(move.get("screen_m")), approx, _m(move.get("hand_m"))))
+    else:
+        lines.append("今日 光标行程 未采集")
+
+    if click:
+        lines.append("今日 点击 %s 次（左 %s / 右 %s / 中 %s）"
+                     % (_num(click.get("total")), _num(click.get("left")),
+                        _num(click.get("right")), _num(click.get("middle"))))
+        lines.append("今日 双击 %s 次 · 滚轮 %s"
+                     % (_num(click.get("double")), _num(click.get("wheel"))))
+    else:
+        lines.append("今日 点击 未采集")
+
+    lines.append("本次开机 光标 %s · 点击 %s 次"
+                 % (_m(s_move.get("screen_m")), _num(s_click.get("total"))))
+
+    detail = []
+    if snap.get("move_state") not in (None, "ok"):
+        detail.append("移动 " + str(snap.get("move_state")))
+    if snap.get("click_state") not in (None, "ok"):
+        detail.append("点击 " + str(snap.get("click_state")))
+    if snap.get("state") in ("degraded", "error"):
+        detail.append("状态 " + str(snap.get("state")))
+    if detail and snap.get("error"):
+        lines.append(" · ".join(detail) + "：" + str(snap.get("error")))
+    return _section("鼠标", lines, snap.get("state"))
+
+
 def _fmt_keyboard(snap):
     today = snap.get("today") or {}
     session = snap.get("session") or {}
@@ -102,20 +147,9 @@ def _fmt_keyboard(snap):
     return _section("键盘", lines, snap.get("state"))
 
 
-def _fmt_mouse_move(snap):
-    today = snap.get("today") or {}
-    session = snap.get("session") or {}
-    lines = ["今日 光标行程 %s" % _m(today.get("screen_m")),
-             "今日 手部约 %s" % _m(today.get("hand_m")),
-             "本次开机 光标行程 %s" % _m(session.get("screen_m"))]
-    if snap.get("state") in ("degraded", "error") and snap.get("error"):
-        lines.append("状态 %s：%s" % (snap.get("state"), snap.get("error")))
-    return _section("鼠标移动", lines, snap.get("state"))
-
-
 FORMATTERS = {
-    "mouse_move": _fmt_mouse_move,
-    "mouse_click": _fmt_mouse_click,
+    "mouse": _fmt_mouse,
+    "mouse_click": _fmt_mouse_click,     # 过渡期回退用
     "keyboard": _fmt_keyboard,
 }
 
@@ -148,7 +182,11 @@ class App:
     # -- 装配 ------------------------------------------------------------
     def build(self):
         self.storage.ensure()
+        suppressed = set()
         for name, module_path, class_name in MODULE_REGISTRY:
+            if name in suppressed:
+                self.logger.info("模块 %s 已被更上层的实现取代，本次不加载", name)
+                continue
             try:
                 module = importlib.import_module(module_path)
                 cls = getattr(module, class_name)
@@ -156,6 +194,9 @@ class App:
                 self.missing.append(name)
                 self.logger.warning("模块 %s 未就绪，已跳过: %r", name, exc)
                 continue
+
+            # 加载成功才抑制被取代者，避免新旧都不在
+            suppressed.update(SUPERSEDES.get(name, ()))
 
             defaults = cls.default_config()
             section = self.cfg.register_module(name, defaults)
@@ -283,14 +324,22 @@ class App:
         if self._paused:
             bits.append("已暂停")
         kb = (snapshot.get("keyboard") or {}).get("today") or {}
-        mc = (snapshot.get("mouse_click") or {}).get("today") or {}
-        mm = (snapshot.get("mouse_move") or {}).get("today") or {}
         if kb:
             bits.append("键 %s" % _num(kb.get("press_total")))
-        if mc:
-            bits.append("点 %s" % _num(mc.get("total")))
-        if mm:
-            bits.append("移 %s" % _m(mm.get("screen_m")))
+
+        mouse = (snapshot.get("mouse") or {}).get("today") or {}
+        if mouse:
+            move = mouse.get("move") or {}
+            click = mouse.get("click") or {}
+            if move:
+                bits.append("移 %s" % _m(move.get("screen_m")))
+            if click:
+                bits.append("点 %s" % _num(click.get("total")))
+        else:
+            # 过渡期：旧 mouse_click 模块单独提供点击
+            legacy = (snapshot.get("mouse_click") or {}).get("today") or {}
+            if legacy:
+                bits.append("点 %s" % _num(legacy.get("total")))
         if not bits:
             return "input-tracker"
         text = " · ".join(bits)
