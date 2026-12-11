@@ -232,6 +232,7 @@ README = """input-tracker - 键鼠行为统计（Windows 免安装）
 
 托盘菜单
     查看图表      用默认浏览器打开当天图表（每次覆盖同一份 report.html）
+                  图表是打开瞬间的快照；刷新页面不更新，要重新点这一项
     打开数据目录  app\\data 下的 CSV，一天一行
     诊断信息      生成 app\\diagnostics.txt 并打开。
                   报表显示"未采集"或数字不对时，先看这个文件

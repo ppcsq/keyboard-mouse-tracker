@@ -660,6 +660,7 @@ svg{display:block}
 /* 图注：放图下方、居中、用 --muted。图上方的标题会被误读成"下一节的开头"，
    放下方才是"这张图叫什么"；弱化颜色让它不与图争视线 */
 .fig{font-size:18px;color:var(--fg);text-align:center;margin:16px 0 0}
+.snap{font-size:13px;color:var(--muted);text-align:center;margin:28px 0 0}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:1px 5px;border-radius:4px}
 """
 
@@ -707,6 +708,8 @@ def render_html(day):
         "<div class=\"fig\">分时段统计</div>"
         "%s"
         "<div class=\"fig\">键盘键位热力图</div>"
+        "<div class=\"snap\">本图是打开瞬间的快照，刷新页面不会更新。"
+        "要看最新数据，请再次右键托盘「查看图表」。</div>"
         "</div></div></body></html>\n"
         % (_esc(day["date"]), _CSS % light, _CSS % dark,
            _SWITCH_CSS % (_theme_vars(THEME_LIGHT), _theme_vars(THEME_DARK),
