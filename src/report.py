@@ -263,11 +263,29 @@ def _meter_total(day):
     return day["mouse"]["screen_m"] if _meter_unit(day) == "米" else day["mouse"]["move_px"]
 
 
+def _value_text(value, unit):
+    """带单位的值文本。None -> 「—」（未采集，不写 0）。"""
+    if value is None:
+        return "—"
+    if unit == "米":
+        return "%.1f 米" % float(value)
+    if unit == "px":
+        return "{:,.0f} px".format(float(value))
+    if unit == "次":
+        return "{:,.0f} 次".format(float(value))
+    return "{:,.0f}".format(float(value))
+
+
+def _title_total(value, unit):
+    """拼进面板标题的日总量后缀。None -> 空串（未采集，标题只留面名）。"""
+    return "" if value is None else " · " + _value_text(value, unit)
+
+
 def _panels(day):
     """三个面的数据。返回 [(标题, 单位, 颜色键, {桶号: 值}), ...]。
 
-    标题只写面名——日总量在卡片里（CR-010 精简后曾拼进标题，CR-011 加回卡片后
-    标题不再重复）。
+    标题直接带日总量与单位（「键盘按键 · 12,830 次」）：总量与分布同一行读，
+    不用在卡片和柱子之间来回对照（CR-011 撤卡片，见 CR-012）。
     """
     keyboard = {i: v for i, v in day["keyboard"]["buckets"].items() if v > 0}
     clicks = {i: s["click"] for i, s in day["mouse"]["buckets"].items() if s["click"] > 0}
@@ -279,9 +297,12 @@ def _panels(day):
         meters[i] = value if value is not None else slot["px"]
     unit = _meter_unit(day)
     return [
-        ("键盘按键", "次", "s1", keyboard),
-        ("鼠标点击", "次", "s2", clicks),
-        ("光标位移", unit, "s6", meters),
+        ("键盘按键" + _title_total(day["keyboard"]["press_total"], "次"),
+         "次", "s1", keyboard),
+        ("鼠标点击" + _title_total(day["mouse"]["click_total"], "次"),
+         "次", "s2", clicks),
+        ("光标位移" + _title_total(_meter_total(day), unit),
+         unit, "s6", meters),
     ]
 
 def build_chart_svg(day):
@@ -366,11 +387,7 @@ _CSS = """
 body{margin:0;padding:28px 24px 36px;background:var(--bg);color:var(--fg);
 font:14px/1.5 -apple-system,'Segoe UI',system-ui,'Microsoft YaHei',sans-serif}
 .wrap{max-width:980px;margin:0 auto}
-h1{font-size:15px;font-weight:500;margin:0 0 18px}
-.cards{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 24px}
-.card{background:var(--card);border-radius:10px;padding:12px 16px;min-width:132px}
-.card .k{color:var(--muted);font-size:12px;margin-bottom:2px}
-.card .v{font-size:20px;font-weight:500}
+h1{font-size:15px;font-weight:500;margin:0 0 20px}
 svg{display:block}
 .pt{font-size:13px;font-weight:500}
 .ax{font-size:11px}
@@ -380,35 +397,8 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--card);padding:
 """
 
 
-def _card_value(value, unit):
-    """卡片数字，带单位。None -> 「—」（未采集，不写 0）。"""
-    if value is None:
-        return "—"
-    if unit == "米":
-        return "%.1f 米" % float(value)
-    if unit == "px":
-        return "{:,.0f} px".format(float(value))
-    if unit == "次":
-        return "{:,.0f} 次".format(float(value))
-    return "{:,.0f}".format(float(value))
-
-
-def _cards(day):
-    """日总量：三个数字，不带任何说明文字。"""
-    items = [
-        ("键盘按键", day["keyboard"]["press_total"], "次"),
-        ("鼠标点击", day["mouse"]["click_total"], "次"),
-        ("光标行程", _meter_total(day), _meter_unit(day)),
-    ]
-    cards = "".join(
-        '<div class="card"><div class="k">%s</div><div class="v">%s</div></div>'
-        % (_esc(label), _esc(_card_value(value, unit)))
-        for label, value, unit in items)
-    return '<div class="cards">%s</div>' % cards
-
-
 def render_html(day):
-    """日期 + 总量 + 图。规则、说明、隐私声明都在 docs 里，不重复进日报。"""
+    """日期 + 图。日总量在图的面板标题里。规则、说明、隐私声明都不进日报。"""
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -418,10 +408,9 @@ def render_html(day):
         "</head><body><div class=\"wrap\">"
         "<h1>%s</h1>"
         "%s"
-        "%s"
         "</div></body></html>\n"
         % (_esc(day["date"]), _CSS % THEME_LIGHT, _CSS % THEME_DARK,
-           _esc(day["date"]), _cards(day), build_chart_svg(day))
+           _esc(day["date"]), build_chart_svg(day))
     )
 
 

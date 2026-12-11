@@ -201,20 +201,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("<svg", html)
 
     def test_报告不含说明性废话(self):
-        """日报只有日期、总量数字与图：副标题、卡片 note、footer 都不该出现。"""
+        """日报只有日期、总量与图：副标题、卡片、footer 都不该出现。"""
         self._full()
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
-        for noise in ('class="sub"', "<footer", "仅供参考",
+        for noise in ('class="sub"', 'class="card', "<footer", "仅供参考",
                       "作息指纹", "个桶有按键", "空白处无事件", "首次", "末次"):
             self.assertNotIn(noise, html, noise)
 
-    def test_总量卡片只有三个数字(self):
+    def test_面板标题带总量与单位(self):
         self._full()
-        html = report.render_html(report.load_day(self.dir, "2026-12-11"))
-        self.assertEqual(html.count('class="card"'), 3)
-        for label, value in (("键盘按键", "1,200 次"), ("鼠标点击", "30 次"),
-                             ("光标行程", "2.5 米")):
-            self.assertIn('>%s</div><div class="v">%s</div>' % (label, value), html)
+        svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
+        for title in ("键盘按键 · 1,200 次", "鼠标点击 · 30 次", "光标位移 · 2.5 米"):
+            self.assertIn(title, svg, title)
 
     def test_无数据日不崩(self):
         path = report.write_report(self.dir, "2026-12-11", os.path.join(self.dir, "out"))
