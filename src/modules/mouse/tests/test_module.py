@@ -69,6 +69,21 @@ class FakeKeys:
         return 0x8000 if vk in self.down else 0
 
 
+class FakeRaw:
+    """假 Raw Input 源：复刻模块用到的那两个约定（take / started）。"""
+
+    def __init__(self):
+        self.started = True
+        self.value = 0.0
+        self.takes = 0
+
+    def take(self):
+        value = self.value
+        self.value = 0.0
+        self.takes += 1
+        return value
+
+
 class RecordingStorage(Storage):
     """记录写入次数，用于"落盘分级"与"热路径无 I/O"的断言。"""
 
@@ -102,14 +117,14 @@ class ModuleTestBase(unittest.TestCase):
 
     # -- 构造 ------------------------------------------------------------
     def build(self, cfg=None, cursor=None, keys=None, screen=SCREEN,
-              state_flush_s=30.0, table_flush_s=600.0):
+              state_flush_s=30.0, table_flush_s=600.0, platform_ctx=None):
         self.cursor = cursor if cursor is not None else self.cursor
         self.keys = keys if keys is not None else self.keys
         section = {"poll_hz": 50}
         section.update(cfg or {})
         self.module = mouse_module.MouseModule(
             cfg=section, bus=None, clock=self.clock, storage=self.storage,
-            platform_ctx=None, data_dir=self.dir,
+            platform_ctx=platform_ctx, data_dir=self.dir,
             cursor_fn=self.cursor, key_state_fn=self.keys, screen=screen,
             state_flush_s=state_flush_s, table_flush_s=table_flush_s,
         )
@@ -284,7 +299,31 @@ class PersistenceTests(ModuleTestBase):
         self.assertAlmostEqual(float(row["screen_m"]), px * 600 / 2560 / 1000, places=6)
         self.assertEqual(int(row["click_total"]), 1)
         self.assertEqual(int(row["click_left"]), 1)
-        self.assertGreater(float(row["hand_m"]), 0)
+
+    def test_旧列集文件重写时裁剪多余列(self):
+        """旧 CSV 缺当前列（或留着已废弃的列）时，落盘不得抛异常。
+
+        DictWriter 默认对多余键抛 ValueError；不裁剪就会静默落盘失败：
+        日志一行 warning，界面数字不再更新。
+        """
+        path = store.daily_path(self.storage)
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            fh.write("schema_version,date,move_px,screen_m,"
+                     "click_total,click_left,click_right,click_middle,click_x1,"
+                     "click_x2,first_move,last_move\n")
+            fh.write("1,2026-12-09,1000,0.2344,3,3,0,0,0,0,"
+                     "09:00:00,09:10:00\n")
+
+        m = self.build(cursor=FakeCursor([(0, 0), (400, 0)]))
+        self.frames(2)
+        m.stop()                                   # 触发落盘
+
+        rows = self.daily_rows()
+        self.assertEqual([r["date"] for r in rows], ["2026-12-09", "2026-12-10"])
+        for row in rows:
+            self.assertEqual(list(row.keys()), store.DAILY_FIELDS)
+        self.assertEqual(rows[0]["hand_m"], "", "旧行缺少的列应补空串")
+        self.assertEqual(rows[0]["click_total"], "3")      # 旧行内容未丢
 
     def test_分项开关_关移动(self):
         m = self.build(cfg={"move_enabled": False},
@@ -421,23 +460,85 @@ class BucketTests(ModuleTestBase):
                                float(daily["move_px"]), places=6)
 
 
-class DegradeTests(ModuleTestBase):
-    def test_高精度降级为估算(self):
-        m = self.build(cfg={"high_precision": True},
-                       cursor=FakeCursor([(0, 0), (1600, 0)]))
+class HandDistanceTests(ModuleTestBase):
+    """手部距离只在 Raw Input 可用时统计。默认关闭：不统计、不展示、列写空。"""
+
+    def _move_cursor(self):
+        return FakeCursor([(0, 0), (100, 0), (200, 0)])
+
+    def test_未开启时不统计(self):
+        m = self.build(cursor=self._move_cursor())
         m.start()
         try:
-            self.frames(2)
+            self.frames(3)
+            snap = m.snapshot()
         finally:
             m.stop()
-        snap = m.snapshot()
+        self.assertNotIn("hand_m", snap["today"]["move"])
+        self.assertEqual(snap["state"], "ok")
+        self.assertEqual(self.daily_rows()[0]["hand_m"], "")
+
+    def test_开启但RawInput缺失时降级不统计(self):
+        m = self.build(cfg={"high_precision": True}, cursor=self._move_cursor())
+        m.start()
+        try:
+            self.frames(3)
+            snap = m.snapshot()
+        finally:
+            m.stop()
         self.assertEqual(snap["move_state"], "degraded")
         self.assertEqual(snap["state"], "degraded")
-        self.assertTrue(snap["error"])
-        self.assertIn("rawinput", snap["error"])
-        self.assertEqual(snap["today"]["move"]["hand_mode"], "estimate")
-        self.assertAlmostEqual(snap["today"]["move"]["hand_m"],
-                               1600 / 1000 * 0.0254, places=3)
+        self.assertIn("raw input", snap["error"].lower())
+        self.assertNotIn("hand_m", snap["today"]["move"])
+        self.assertEqual(self.daily_rows()[0]["hand_m"], "")
+
+    def test_开启且RawInput可用时统计(self):
+        raw = FakeRaw()
+        m = self.build(cfg={"high_precision": True, "mouse_dpi": 1000},
+                       cursor=self._move_cursor(), platform_ctx={"rawinput": raw})
+        m.start()                     # start 会 take 一次，丢弃启动前的积压
+        raw.value = 3000.0            # 1000 dpi：3000 counts = 0.0762 m
+        try:
+            self.frames(3)
+            snap = m.snapshot()
+        finally:
+            m.stop()
+        self.assertEqual(snap["state"], "ok")
+        self.assertAlmostEqual(snap["today"]["move"]["hand_m"], 0.0762, places=3)
+        self.assertAlmostEqual(float(self.daily_rows()[0]["hand_m"]), 0.0762, places=6)
+
+    def test_源未启动时不降级(self):
+        """暂停态启动时 Raw Input 还没起：不算能力缺失，下次 start 要能重试。"""
+        raw = FakeRaw()
+        raw.started = False
+        m = self.build(cfg={"high_precision": True}, cursor=self._move_cursor(),
+                       platform_ctx={"rawinput": raw})
+        m.start()
+        try:
+            snap = m.snapshot()
+        finally:
+            m.stop()
+        self.assertEqual(snap["state"], "ok")
+        self.assertNotIn("hand_m", snap["today"]["move"])
+        self.assertTrue(m._hand_on, "未启动不应永久关闭手部统计")
+
+    def test_重启后手部累计不丢(self):
+        """state.json 存的是 counts，重启继续累加，不能从 0 重来。"""
+        raw = FakeRaw()
+        first = self.build(cfg={"high_precision": True, "mouse_dpi": 1000},
+                           cursor=self._move_cursor(), platform_ctx={"rawinput": raw})
+        first.start()
+        raw.value = 2000.0
+        self.frames(3)
+        first.stop()
+
+        second = self.build(cfg={"high_precision": True, "mouse_dpi": 1000},
+                            cursor=FakeCursor([(0, 0), (50, 0), (100, 0)]),
+                            platform_ctx={"rawinput": FakeRaw()})
+        second._restore()
+        self.assertAlmostEqual(second._today["move"]["hand_counts"], 2000.0, places=3)
+        self.assertEqual(store.load_state(self.storage)["today"]["move"]["hand_counts"],
+                         2000.0, "state.json 必须存 counts，否则重启后手部距离归零")
 
 
 if __name__ == "__main__":

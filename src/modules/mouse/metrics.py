@@ -2,8 +2,10 @@
 """mouse 模块纯计算逻辑（对应 docs/20-mouse.md）。
 
 单一事实来源:
-    移动：move_px 是事实；screen_m / hand_m 由换算函数在落盘与 snapshot 时现算
-          （"派生但冻结"——每行用它自己那天的屏幕与 DPI 算，不回算历史）。
+    移动：move_px 是事实；screen_m 由换算函数在落盘与 snapshot 时现算
+          （"派生但冻结"——每行用它自己那天的屏幕尺寸算，不回算历史）。
+          不估算手部距离：DPI 系统不可查、指针加速是非线性的，估算值误差可达 ±50%，
+          界面上多一个不可信的数字只是噪音。
     点击：五键次数是唯一事实；total 是五键之和，只在落盘与 snapshot 现算。
           **不区分单击/双击**（2026-12-11 用户裁定）：一次按下就是一次点击，
           Windows 语义上的双击只是两次相隔很短的按下，没有额外信息。
@@ -29,8 +31,6 @@ INCH_MM = 25.4
 FALLBACK_DPI = 1000.0                 # mouse_dpi 非法时的兜底
 FALLBACK_MM_PER_PX = INCH_MM / 96.0   # ScreenInfo 不可用时的 96 DPI 兜底
 
-HAND_MODE_ESTIMATE = "estimate"       # Raw Input 未落地，手部距离恒为估算口径
-
 BUCKET_MINUTES = 15
 BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
 
@@ -41,10 +41,11 @@ BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
 def new_move():
     """移动累计。
 
-    前 3 个键是落盘/展示字段；后 1 个是每帧要用的运行时量，**不落盘**。
+    前 4 个键是落盘/展示字段；`last_pos` 是每帧要用的运行时量，**不落盘**。
     """
     return {
         "move_px": 0.0,
+        "hand_counts": 0.0,       # Raw Input 硬件计数；未开启时恒为 0
         "first_move": None,       # datetime
         "last_move": None,        # datetime
         # -- 运行时（不落盘）--
@@ -140,21 +141,23 @@ def apply_clicks(click, indexes):
 
 
 # --------------------------------------------------------------------------
-# 换算（与 legacy 完全一致）
+# 换算
 # --------------------------------------------------------------------------
 def screen_meters(move_px, mm_per_px):
     """屏幕行程（米）。mm_per_px 来自 platform_win.screen.ScreenInfo。"""
     return float(move_px) * float(mm_per_px) / 1000.0
 
 
-def hand_meters_estimate(move_px, mouse_dpi, pointer_scale=1.0):
-    """估算模式手部距离：move_px * 2.54 / (dpi * scale) / 100。
+def counts_to_meters(counts, mouse_dpi):
+    """Raw Input 硬件位移 -> 手部行程（米）。1 英寸 = dpi 个 counts。
 
-    等价于 legacy 的 px * 0.0254 / dpi（scale=1 时）。DPI 不可查，口径恒为估算。
+        meters = counts / dpi × 25.4 / 1000
+
+    只服务 Raw Input 模式。手部距离不做估算：DPI 不可查、指针加速非线性，
+    估算值误差可达 ±50%，不如不给。
     """
     dpi = float(mouse_dpi) if float(mouse_dpi or 0) > 0 else FALLBACK_DPI
-    scale = float(pointer_scale) if float(pointer_scale or 0) > 0 else 1.0
-    return float(move_px) * 2.54 / (dpi * scale) / 100.0
+    return float(counts) / dpi * MM_PER_INCH / 1000.0
 
 
 def click_total(click):
@@ -175,19 +178,22 @@ def hms(value):
         return ""
 
 
-def move_view(move, mm_per_px, mouse_dpi, pointer_scale, buckets_active):
+def move_view(move, mm_per_px, buckets_active, hand_m=None):
     """snapshot.today.move。
 
+    hand_m：手部行程（米）。None 表示**未采集**（Raw Input 未开启），此时该键
+    不出现在字段集合里——UI 据此整段隐藏，而不是显示 0 或 "—"。
     buckets_active：分桶关时 None（未采集），开时是非零桶数（0 表示观测到 0）。
     """
     px = float(move["move_px"])
-    return {
+    view = {
         "move_px": round(px, 1),
         "screen_m": round(screen_meters(px, mm_per_px), 3),
-        "hand_m": round(hand_meters_estimate(px, mouse_dpi, pointer_scale), 3),
-        "hand_mode": HAND_MODE_ESTIMATE,
         "buckets_active": buckets_active,
     }
+    if hand_m is not None:
+        view["hand_m"] = round(float(hand_m), 3)
+    return view
 
 
 def click_view(click):
@@ -201,6 +207,7 @@ def move_payload(move):
     """写入 state.json 的 move 段。"""
     return {
         "move_px": round(float(move["move_px"]), 3),
+        "hand_counts": round(float(move["hand_counts"]), 3),
         "first_move": hms(move["first_move"]),
         "last_move": hms(move["last_move"]),
     }
@@ -215,6 +222,7 @@ def move_from_payload(payload):
     if not payload:
         return move
     move["move_px"] = float(payload.get("move_px") or 0.0)
+    move["hand_counts"] = float(payload.get("hand_counts") or 0.0)
     return move
 
 
@@ -233,6 +241,7 @@ def click_from_payload(payload):
 def merge_move(base, extra):
     """把 extra 并入 base（原地）。"""
     base["move_px"] += float(extra.get("move_px") or 0.0)
+    base["hand_counts"] += float(extra.get("hand_counts") or 0.0)
     first = extra.get("first_move")
     last = extra.get("last_move")
     if first is not None and (base["first_move"] is None or first < base["first_move"]):

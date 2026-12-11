@@ -8,7 +8,7 @@
 
 只守会悄悄坏掉的东西：距离口径（逐帧累加）、跳变过滤、首帧只记位置、
 光标失败后不产生假位移、首末时间口径、桶号、派生（click_total）、
-分项关闭写空串（未采集≠0）、空日判定、未采集语义、换算、13 列契约。
+分项关闭写空串（未采集≠0）、空日判定、未采集语义、换算、12 列契约。
 直线累加、抖动、连击这类与 module 层重复或一眼可见的不测。
 """
 
@@ -102,12 +102,11 @@ class ConversionTests(unittest.TestCase):
         self.assertAlmostEqual(metrics.screen_meters(2560, MM_PER_PX), 0.6, places=9)
         self.assertAlmostEqual(metrics.screen_meters(0, MM_PER_PX), 0.0, places=9)
 
-    def test_dpi估算(self):
-        self.assertAlmostEqual(metrics.hand_meters_estimate(1600, 1000, 1.0),
-                               0.04064, places=9)
-        # pointer_scale=2 时减半
-        self.assertAlmostEqual(metrics.hand_meters_estimate(1600, 1000, 2.0),
-                               0.02032, places=9)
+    def test_手部距离由counts换算(self):
+        """1 英寸 = dpi 个 counts；1000 dpi 时 1 count = 0.0254 mm。"""
+        self.assertAlmostEqual(metrics.counts_to_meters(1000, 1000), 0.0254, places=9)
+        self.assertAlmostEqual(metrics.counts_to_meters(1000, 1600), 0.015875, places=9)
+        self.assertAlmostEqual(metrics.counts_to_meters(0, 1000), 0.0, places=9)
 
 
 class PayloadTests(unittest.TestCase):
@@ -117,15 +116,22 @@ class PayloadTests(unittest.TestCase):
         move = walk([(0, 0), (10, 0)])
         click = metrics.new_click()
         metrics.apply_clicks(click, [0])
-        row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, True, True)
+        row = store.build_row("2026-12-10", move, click, MM_PER_PX,
+                              hand_m=0.00254, move_on=True, click_on=True)
         self.assertEqual(len(store.DAILY_FIELDS), 13)
         self.assertEqual(list(row.keys()), store.DAILY_FIELDS)
         self.assertEqual(row["date"], "2026-12-10")
         self.assertEqual(row["move_px"], "10")
         self.assertAlmostEqual(float(row["screen_m"]), 10 * MM_PER_PX / 1000.0, places=6)
-        self.assertAlmostEqual(float(row["hand_m"]),
-                               metrics.hand_meters_estimate(10, 1000, 1.0), places=6)
+        self.assertAlmostEqual(float(row["hand_m"]), 0.00254, places=6)
         self.assertEqual(row["first_move"], "09:00:00")
+
+    def test_手部未采集写空串(self):
+        """开关关闭时 hand_m 必须是空串，不能是 0——0 会被读成"手没动"。"""
+        move = walk([(0, 0), (10, 0)])
+        row = store.build_row("2026-12-10", move, metrics.new_click(), MM_PER_PX,
+                              hand_m=None)
+        self.assertEqual(row["hand_m"], "")
 
     def test_click_total是五键之和(self):
         move = walk([(0, 0), (10, 0)])
@@ -133,7 +139,7 @@ class PayloadTests(unittest.TestCase):
         for _ in range(3):                        # 左键 3 次（连击不再额外统计）
             metrics.apply_clicks(click, [0])
         metrics.apply_clicks(click, [1])          # 右键 1
-        row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, True, True)
+        row = store.build_row("2026-12-10", move, click, MM_PER_PX)
         self.assertEqual(row["click_left"], 3)
         self.assertEqual(row["click_right"], 1)
         self.assertEqual(int(row["click_total"]), 4)  # 3+1
@@ -143,7 +149,8 @@ class PayloadTests(unittest.TestCase):
         move = walk([(0, 0), (10, 0)])
         click = metrics.new_click()
         metrics.apply_clicks(click, [0])
-        row = store.build_row("2026-12-10", move, click, MM_PER_PX, 1000, 1.0, False, False)
+        row = store.build_row("2026-12-10", move, click, MM_PER_PX,
+                              move_on=False, click_on=False)
         for column in store.MOVE_COLUMNS:
             self.assertEqual(row[column], "", "%s 应写空" % column)
         for column in store.CLICK_COLUMNS:
@@ -159,12 +166,15 @@ class PayloadTests(unittest.TestCase):
 
     def test_视图字段集合(self):
         move = walk([(0, 0), (100, 0)])
-        view = metrics.move_view(move, MM_PER_PX, 1000, 1.0, 2)
-        self.assertEqual(set(view), {"move_px", "screen_m", "hand_m",
-                                     "hand_mode", "buckets_active"})
+        view = metrics.move_view(move, MM_PER_PX, 2)
+        self.assertEqual(set(view), {"move_px", "screen_m", "buckets_active"})
         self.assertEqual(view["buckets_active"], 2)
-        self.assertEqual(metrics.move_view(move, MM_PER_PX, 1000, 1.0, None)["buckets_active"],
+        self.assertEqual(metrics.move_view(move, MM_PER_PX, None)["buckets_active"],
                          None)
+        # 手部开启时才多出 hand_m：UI 靠"字段在不在"决定显示还是整段隐藏
+        with_hand = metrics.move_view(move, MM_PER_PX, 2, hand_m=0.05)
+        self.assertEqual(set(with_hand), {"move_px", "screen_m", "buckets_active", "hand_m"})
+        self.assertAlmostEqual(with_hand["hand_m"], 0.05, places=6)
         click = metrics.new_click()
         metrics.apply_clicks(click, [4])
         cview = metrics.click_view(click)

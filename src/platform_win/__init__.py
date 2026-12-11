@@ -4,20 +4,17 @@
 PlatformContext 是模块拿到的唯一平台入口。模块不得自行 ctypes 调 GetCursorPos /
 GetAsyncKeyState 之外的底层协商，也不得自行安装钩子。
 
-HookHost 与 RawInput 按架构 §3.0 决策**当前不建**：
-    - 二者只在 hook 模式 / high_precision 模式下被需要
-    - 建了不用会引入消息循环与设备过滤的复杂度，且平白多一个线程
-占位字段保持 None，模块据此判定"底座未提供"，走降级路径。
+HookHost 按架构 §3.0 决策**当前不建**：只在 hook 模式下需要，唯一收益是滚轮。
+RawInput 已建（`rawinput.py`）：手部距离依赖它的原始 counts，按配置启用；
+未启用或注册失败时字段保持 None，模块据此降级，采集本身不受影响。
 """
 
 from .screen import ScreenInfo, probe as probe_screen
+from .rawinput import RawInputSource
 
 HOOKHOST_DEFERRED = (
     "platform/hookhost.py 未落地：架构 §3.0 已决策当前不建。"
     "需要滚轮统计、注入过滤或钩子精度时再启用"
-)
-RAWINPUT_DEFERRED = (
-    "platform/rawinput.py 未落地：仅 mouse_move 的 high_precision 模式需要"
 )
 
 
@@ -49,4 +46,4 @@ class PlatformContext:
 
 
 __all__ = ["PlatformContext", "ScreenInfo", "probe_screen",
-           "HOOKHOST_DEFERRED", "RAWINPUT_DEFERRED"]
+           "RawInputSource", "HOOKHOST_DEFERRED"]

@@ -47,8 +47,8 @@ DEFAULT_STATE_FLUSH_S = 30.0      # §8：state.json 30 s
 DEFAULT_TABLE_FLUSH_S = 600.0     # §8：daily.csv 10 min
 
 RAWINPUT_DEFERRED = (
-    "high_precision 需要 platform_win/rawinput.py（未落地）；已降级为估算模式，"
-    "手部距离精度 ±20–50%"
+    "high_precision 已开启但 Raw Input 不可用；位移仍按 GetCursorPos 计，"
+    "手部距离不统计"
 )
 
 
@@ -99,10 +99,8 @@ class MouseModule:
             "click_enabled": True,         # 分项开关：可只关点击（隐私）
             "poll_hz": 50,                 # 标称；实际约 32 Hz（架构 §4）
             "max_jump_px": 2500,           # 单帧位移上限：超过视为瞬移，不计距离
-            "mouse_dpi": 1000,
-            "dpi_is_estimate": True,
-            "pointer_scale": 1.0,
-            "high_precision": False,       # 需要 platform_win/rawinput.py
+            "high_precision": False,       # 开启才统计手部距离（依赖 Raw Input）
+            "mouse_dpi": 1000,             # 手部距离换算依据，按实际鼠标填
             "bucket_enabled": False,       # 15 分钟分桶（默认关：作息指纹）
             "bucket_minutes": 15,
             "flush_state_s": DEFAULT_STATE_FLUSH_S,
@@ -134,7 +132,8 @@ class MouseModule:
         self._mm_per_px = (self._screen.mm_per_px if self._screen is not None
                            else metrics.FALLBACK_MM_PER_PX)
         self._dpi = float(self.cfg.get("mouse_dpi") or metrics.FALLBACK_DPI)
-        self._pointer_scale = float(self.cfg.get("pointer_scale") or 1.0)
+        self._hand_on = bool(self.cfg.get("high_precision", False))
+        self._raw = None                    # 平台给的 take() 源，start() 时确认
 
         enabled = bool(self.cfg.get("enabled", True))
         self._move_on = enabled and bool(self.cfg.get("move_enabled", True))
@@ -257,6 +256,17 @@ class MouseModule:
             wall = self._now()
         mono = self._mono()
         bucket = metrics.bucket_of(wall, self._bucket_minutes) if self._bucket_on else -1
+
+        # Raw Input 硬件位移：无论是否入账都要取走，否则会跨帧积压。
+        # take() 内部只有一次加锁 + 清零，无 I/O，热路径可用。
+        if self._raw is not None:
+            try:
+                counts = self._raw.take()
+            except Exception:
+                counts = 0.0
+            if counts > 0.0 and self._move_on:
+                self._today["move"]["hand_counts"] += counts
+                self._dirty = True
 
         if self._move_on:
             try:
@@ -398,8 +408,12 @@ class MouseModule:
         if not force and not self._dirty:
             return None
         with self._lock:
+            hand_m = None
+            if self._raw is not None and self._move_on:
+                hand_m = metrics.counts_to_meters(
+                    self._today["move"]["hand_counts"], self._dpi)
             row = store.build_row(self._day, self._today["move"], self._today["click"],
-                                  self._mm_per_px, self._dpi, self._pointer_scale,
+                                  self._mm_per_px, hand_m,
                                   self._move_on, self._click_on)
             store.upsert_daily(self.storage, row)
             self._dirty = False
@@ -476,8 +490,10 @@ class MouseModule:
             }
 
     def _move_view(self, move):
-        return metrics.move_view(move, self._mm_per_px, self._dpi,
-                                 self._pointer_scale, self._buckets_active())
+        hand_m = None
+        if self._raw is not None and self._move_on:
+            hand_m = metrics.counts_to_meters(move.get("hand_counts") or 0.0, self._dpi)
+        return metrics.move_view(move, self._mm_per_px, self._buckets_active(), hand_m)
 
     def _buckets_active(self):
         """当日非零桶数。分桶关 -> None（未采集）；开且无事件 -> 0（观测到 0）。"""
@@ -563,22 +579,42 @@ class MouseModule:
             self._buckets_dirty = False
 
     def _degrade_if_needed(self):
-        """high_precision 但 Raw Input 未落地：降级为估算，显式标记，不崩不停（§3.4）。"""
-        if not self.cfg.get("high_precision", False):
-            return
-        if self._raw_input_available():
-            return
-        self._move_base = "degraded"
-        if self._move_on and self._move_state != "error":
-            self._move_state = "degraded"
-        self._move_degrade = RAWINPUT_DEFERRED
+        """开启手部距离需要 Raw Input；拿不到就地关闭并标 degraded，不崩不停。
 
-    def _raw_input_available(self):
+        两种情况要分开：
+          - **能力缺失**（平台没给源）：永久关闭 `_hand_on`，标 degraded
+          - **源存在但未启动**（暂停态启动）：不降级也不接管，下次 start 重试
+        混为一谈会让"暂停启动→恢复"之后手部距离永久失效。
+        """
+        if not self._hand_on:
+            return
+
         ctx = self.platform_ctx
-        provider = getattr(ctx, "rawinput", None) if ctx is not None else None
-        if isinstance(ctx, dict):
+        if ctx is None:
+            provider = None
+        elif isinstance(ctx, dict):
             provider = ctx.get("rawinput")
-        return provider is not None and callable(getattr(provider, "take", None))
+        else:
+            provider = getattr(ctx, "rawinput", None)
+
+        if provider is None or not callable(getattr(provider, "take", None)):
+            self._hand_on = False
+            self._raw = None
+            self._move_base = "degraded"
+            if self._move_on and self._move_state != "error":
+                self._move_state = "degraded"
+            self._move_degrade = RAWINPUT_DEFERRED
+            return
+
+        if not getattr(provider, "started", True):
+            self._raw = None
+            return
+
+        self._raw = provider
+        try:
+            provider.take()            # 丢弃启动前积压：暂停期间手没在"工作"
+        except Exception:
+            pass
 
     def _resolve_screen(self, screen):
         if screen is not None:

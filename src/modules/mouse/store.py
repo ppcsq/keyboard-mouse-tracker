@@ -2,7 +2,7 @@
 """mouse 模块落盘逻辑（对应 docs/20-mouse.md §3 / §7）。
 
 三个文件、两种频率：
-    data/mouse_daily.csv     一天一行，13 列（移动 + 点击合并），10 min + 跨天 + stop
+    data/mouse_daily.csv     一天一行，12 列（移动 + 点击合并），10 min + 跨天 + stop
     data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认关闭
     data/mouse_state.json    今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
 
@@ -80,9 +80,12 @@ def fmt_px(value):
 # --------------------------------------------------------------------------
 # 每日表
 # --------------------------------------------------------------------------
-def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
-              move_on=True, click_on=True):
-    """组装一天的 13 列。分项关闭的一侧整组写空。"""
+def build_row(day, move, click, mm_per_px, hand_m=None, move_on=True, click_on=True):
+    """组装一天的 13 列。分项关闭的一侧整组写空。
+
+    `hand_m` 为 None 表示手部距离**未采集**（Raw Input 未开启）→ 该列写空串。
+    传 0.0 与传 None 是两件事：0 是"手确实没动"，空是"没采"。
+    """
     row = {name: "" for name in DAILY_FIELDS}
     row["schema_version"] = SCHEMA_VERSION
     row["date"] = day
@@ -91,10 +94,10 @@ def build_row(day, move, click, mm_per_px, mouse_dpi, pointer_scale,
         px = float(move["move_px"])
         row["move_px"] = fmt_px(px)
         row["screen_m"] = fmt_float(metrics.screen_meters(px, mm_per_px), 6)
-        row["hand_m"] = fmt_float(
-            metrics.hand_meters_estimate(px, mouse_dpi, pointer_scale), 6)
         row["first_move"] = metrics.hms(move["first_move"])
         row["last_move"] = metrics.hms(move["last_move"])
+        if hand_m is not None:
+            row["hand_m"] = fmt_float(hand_m, 6)
 
     if click_on and click is not None:
         counts = click["counts"]
@@ -110,9 +113,16 @@ def read_daily(storage):
 
 
 def upsert_daily(storage, row):
-    """整表重写该日行（天数有限，代价可接受）；全表按 date 排序。"""
+    """整表重写该日行（天数有限，代价可接受）；全表按 date 排序。
+
+    存在日期的行**一律按当前 `DAILY_FIELDS` 重新裁剪**再写。旧文件多出来的列
+    （如已废弃的 `hand_m`）若不裁掉，`DictWriter` 会因多余键抛 ValueError，
+    表现为落盘静默失败、界面数字不再更新。
+    """
     path = daily_path(storage)
-    rows = [r for r in read_daily(storage) if r.get("date") and r["date"] != row["date"]]
+    rows = [{field: r.get(field, "") for field in DAILY_FIELDS}
+            for r in read_daily(storage)
+            if r.get("date") and r["date"] != row["date"]]
     rows.append({field: row.get(field, "") for field in DAILY_FIELDS})
     rows.sort(key=lambda r: r.get("date", ""))
     storage.write_csv(path, DAILY_FIELDS, rows)

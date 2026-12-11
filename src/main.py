@@ -98,9 +98,12 @@ def _fmt_mouse(snap):
 
     lines = []
     if move:
-        approx = "约" if move.get("hand_mode") == "estimate" else ""
-        lines.append("今日 光标行程 %s · 手部%s%s"
-                     % (_m(move.get("screen_m")), approx, _m(move.get("hand_m"))))
+        hand = move.get("hand_m")
+        if hand is None:
+            lines.append("今日 光标行程 %s" % _m(move.get("screen_m")))
+        else:
+            lines.append("今日 光标行程 %s · 手部 %s"
+                         % (_m(move.get("screen_m")), _m(hand)))
     else:
         lines.append("今日 光标行程 未采集")
 
@@ -150,6 +153,7 @@ class App:
         self.bus = EventBus(logger=logger)
         self.screen = probe_screen()
         self.platform_ctx = PlatformContext(screen=self.screen)
+        self.rawinput = None               # high_precision 开启时才建，见 build()
 
         self.modules = {}
         self.missing = []
@@ -194,6 +198,13 @@ class App:
             self.modules[name] = instance
             self._order.append(name)
             self.logger.info("模块 %s 已装配（%s）", name, self._describe_defaults(section))
+
+        # 手部距离依赖 Raw Input：只在 mouse.high_precision 开启时建，注入平台上下文。
+        # 模块只读 platform_ctx.rawinput，符合"模块不得自行安装钩子"的约束。
+        if self.cfg.section("mouse").get("high_precision", False):
+            from platform_win import RawInputSource
+            self.rawinput = RawInputSource()
+            self.platform_ctx.rawinput = self.rawinput
         return self
 
     def _describe_defaults(self, section):
@@ -205,6 +216,10 @@ class App:
             if self._started:
                 return
             self._started = True
+            if self.rawinput is not None and not self._paused:
+                if not self.rawinput.start():
+                    self.logger.warning("Raw Input 未就绪（%s），手部距离不统计",
+                                        self.rawinput.error)
             for name in self._order:
                 if self._paused:
                     break
@@ -225,6 +240,8 @@ class App:
             if self._ticker is not None:
                 self._ticker.join(3.0)
                 self._ticker = None
+            if self.rawinput is not None:
+                self.rawinput.stop()
             self._started = False
 
     def pause(self):
@@ -245,6 +262,9 @@ class App:
         with self._lock:
             if not self._paused:
                 return
+            if self.rawinput is not None and not self.rawinput.started:
+                # 暂停态启动时跳过了 rawinput，恢复时补上；失败由模块自行降级
+                self.rawinput.start()
             for name in self._order:
                 try:
                     self.modules[name].start()
@@ -439,6 +459,9 @@ def parse_args(argv=None):
     parser.add_argument("--once", action="store_true", help="启动并打印一次后退出")
     parser.add_argument("--report", nargs="?", const="", default=None, metavar="DATE",
                         help="生成分桶图表报告（默认今天，可指定 YYYY-MM-DD）")
+    parser.add_argument("--rawinput", nargs="?", const="10", default=None,
+                        metavar="SECONDS",
+                        help="Raw Input 诊断：采集并打印 counts 与设备清单后退出")
     parser.add_argument("--no-tray", action="store_true", help="无界面运行")
     parser.add_argument("--config", default=CONFIG_PATH, help="配置文件路径")
     parser.add_argument("--verbose", action="store_true", help="输出 debug 日志")
@@ -513,6 +536,10 @@ def cmd_probe(args, cfg, logger):
         print("未就绪    :", ", ".join(app.missing), "（对应模块尚未合入）")
     print("配置分段  :", ", ".join(sorted(k for k in cfg.raw if k != "schema_version")))
     print("平台能力  :", app.platform_ctx.describe()["hook_available"])
+    high_precision = bool(cfg.section("mouse").get("high_precision", False))
+    dpi = cfg.section("mouse").get("mouse_dpi", 1000)
+    print("Raw Input :", ("已启用（手部距离按 dpi=%s 换算）" % dpi) if high_precision
+          else "未启用（mouse.high_precision=false，不统计手部距离）")
 
     day = datetime.now().strftime("%Y-%m-%d")
     checked, problems = _bucket_consistency(app.storage, day)
@@ -528,6 +555,52 @@ def cmd_probe(args, cfg, logger):
 
     print("=" * 58)
     return 1 if problems else 0
+
+
+def cmd_rawinput(args):
+    """Raw Input 诊断：启动采集、按秒打印 counts，结束打印设备清单。
+
+    只读：不写 data/、不抢单实例互斥体、不影响正在运行的托盘。
+    """
+    from platform_win import RawInputSource
+
+    try:
+        duration = max(1.0, float(args.rawinput))
+    except (TypeError, ValueError):
+        print("秒数应为数字，收到：%r" % (args.rawinput,))
+        return 1
+
+    source = RawInputSource()
+    if not source.start():
+        print("Raw Input 启动失败：%s" % (source.error or "未知原因"))
+        return 1
+
+    desc = source.describe()
+    print("Raw Input : 已就绪（允许设备 %d 个，过滤 %d 个）"
+          % (desc["allowed"], len(desc["filtered"])))
+    for name in desc["filtered"]:
+        print("            已过滤：%s" % name)
+    print("请持续移动鼠标 %d 秒……" % int(duration))
+
+    total = 0.0
+    deadline = time.time() + duration
+    try:
+        while time.time() < deadline:
+            time.sleep(1.0)
+            step = source.take()
+            total += step
+            print("  +%-9.0f 累计 %-10.0f counts" % (step, total))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        source.stop()
+
+    print("结束      : 累计 %.0f counts" % total)
+    if total <= 0:
+        print("            ↑ 未收到位移。若鼠标确实动过，说明设备被过滤了——"
+              "把上面『已过滤』的名字贴出来，再判断要不要放宽 VIRTUAL_DEVICE_MARKERS")
+        return 1
+    return 0
 
 
 def _fmt_number(value):
@@ -594,6 +667,9 @@ def main(argv=None):
 
     if args.report is not None:
         return cmd_report(args)
+
+    if args.rawinput is not None:
+        return cmd_rawinput(args)
 
     handle = None
     if cfg.global_section.get("single_instance", True) and not args.once:
