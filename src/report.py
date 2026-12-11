@@ -12,8 +12,10 @@
       （列名变了会读不到，但不会崩）。
     - **不 import platform_win**：米数由日表的 screen_m / move_px 反算比例。
 
-口径（与 CR-004 / CR-005 一致）：
-    - 横轴裁剪到 [首个有事件的桶, 最后有事件的桶]，不排满 24 小时。
+口径（与 CR-004 / CR-005 / CR-009 一致）：
+    - 横轴基准窗口 08:00–16:00（8 小时工作制，32 个桶）。实际首末事件超出时
+      向两侧扩展，**始终包含基准窗口**——这样同一天的图不会因为少一次点击
+      就整体缩放，跨日比对也有共同刻度。
     - 空桶不画 0 柱，留空白（未采集 ≠ 观测到 0）。
     - 分桶关时没有 *_buckets.csv，图表区显示提示，日汇总照常显示。
 """
@@ -24,6 +26,14 @@ import os
 
 BUCKET_MINUTES = 15
 BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
+
+# 横轴基准窗口：08:00 起 8 小时（32 个桶，桶号 32..63）
+WORK_START_HOUR = 8
+WORK_HOURS = 8
+WORK_START_BUCKET = WORK_START_HOUR * 60 // BUCKET_MINUTES                    # 32
+WORK_END_BUCKET = (WORK_START_HOUR + WORK_HOURS) * 60 // BUCKET_MINUTES - 1   # 63
+WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1                        # 32
+WORK_WINDOW_TEXT = "%02d:00–%02d:00" % (WORK_START_HOUR, WORK_START_HOUR + WORK_HOURS)
 
 KEYBOARD_DAILY = "keyboard_daily.csv"
 KEYBOARD_BUCKETS = "keyboard_buckets.csv"
@@ -153,13 +163,21 @@ def load_day(data_dir, date):
 
 
 def trim_range(day):
-    """横轴裁剪区间 [first, last]（桶号）。无事件返回 None。"""
+    """横轴区间 [first, last]（桶号）。无事件返回 None。
+
+    基准窗口 08:00–16:00（8 小时工作制）。取 `min(基准起点, 首个事件桶)` 与
+    `max(基准终点, 最后事件桶)`，因此：
+        - 事件全在 08:00–16:00 内 -> 恰为 32 个桶，图不随事件多少变形
+        - 事件超出任一侧 -> 该侧扩到事件处，另一侧仍是基准边界
+        - 事件完全落在基准之外（如凌晨）-> 窗口跨过基准，事件仍在图内
+    """
     indexes = set(day["keyboard"]["buckets"])
     indexes.update(i for i, slot in day["mouse"]["buckets"].items()
                    if slot["click"] > 0 or slot["px"] > 0.0)
     if not indexes:
         return None
-    return min(indexes), max(indexes)
+    return (min(WORK_START_BUCKET, min(indexes)),
+            max(WORK_END_BUCKET, max(indexes)))
 
 
 def move_meters(day, px):
@@ -186,6 +204,15 @@ def _fmt_value(value, unit):
     if unit == "米":
         return "%.2f" % value
     return "{:,.0f}".format(value)
+
+
+def _tick_step(count, max_labels=12):
+    """横轴刻度间隔（桶数）。只用 15 分 / 30 分 / 1 / 2 / 4 / 8 小时的整数倍，
+    保证标签落在整点或整半点上（4 个桶 = 1 小时）。"""
+    for step in (1, 2, 4, 8, 16, 32):
+        if count / float(step) <= max_labels:
+            return step
+    return 32
 
 
 def _esc(text):
@@ -220,7 +247,7 @@ def build_chart_svg(day):
 
     first, last = span
     count = last - first + 1
-    step = max(1, int(math.ceil(count / 10.0)))
+    step = _tick_step(count)
     panels = _panels(day)
     height = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP + XAXIS_H
 
@@ -272,7 +299,7 @@ def build_chart_svg(day):
 
     axis_y = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP
     for index in range(first, last + 1):
-        if (index - first) % step:
+        if index % step:                  # 按绝对桶号对齐，标签落在整点上
             continue
         cx = LEFT + (index - first) * band + band / 2.0
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
@@ -364,8 +391,11 @@ def render_html(day):
     if span is None:
         subtitle = "分桶未开启或当日无事件"
     else:
-        subtitle = "横轴 %s – %s，共 %d 个 15 分钟桶（空白处无事件）" % (
-            index_to_label(span[0]), index_to_label(span[1]), span[1] - span[0] + 1)
+        subtitle = ("横轴基准 %s（8 小时工作制），事件超出则自动扩展；"
+                    "当前 %s – %s，共 %d 个 15 分钟桶，空白处无事件" % (
+                        WORK_WINDOW_TEXT,
+                        index_to_label(span[0]), index_to_label(span[1]),
+                        span[1] - span[0] + 1))
     return (
         "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
