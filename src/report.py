@@ -336,7 +336,7 @@ def build_chart_svg(day):
     panels = _panels(day)
     height = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP + XAXIS_H
 
-    out = ['<svg viewBox="0 0 %d %d" width="100%%" role="img" '
+    out = ['<svg class="kb" viewBox="0 0 %d %d" width="100%%" role="img" '
            'xmlns="http://www.w3.org/2000/svg">' % (W, height)]
     out.append('<title>%s 分桶图表</title>' % _esc(day["date"]))
 
@@ -557,7 +557,7 @@ def build_keyboard_svg(keys):
     u = (W - 2.0 * KB_PAD) / float(KB_UNITS)
     height = int(round(KB_ROWS * u + 52))
 
-    out = ['<svg viewBox="0 0 %d %d" width="100%%" role="img" '
+    out = ['<svg class="kb" viewBox="0 0 %d %d" width="100%%" role="img" '
            'xmlns="http://www.w3.org/2000/svg">' % (W, height)]
     out.append('<title>键盘键位热力图</title>')
 
@@ -657,6 +657,10 @@ svg{display:block}
 .ax{font-size:15px}
 .empty{font-size:15px}
 .notice{color:var(--muted);font-size:15px;padding:16px 0}
+/* 文字不接收鼠标事件：SVG 里 <text> 会拦截指针，命中不了下面的键帽 rect，
+   于是悬停到键帽文字上只会显示 <svg> 根节点的标题（图名），而不是该键的次数。
+   pointer-events:none 让事件穿透到 rect，整块键帽的提示才一致。 */
+.kb text{pointer-events:none}
 .cap{font-size:15px}
 .cap-off{font-size:12px}
 .sub{font-size:14px;font-weight:500;margin:34px 0 14px}
