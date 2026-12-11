@@ -200,6 +200,40 @@ class MainAssemblyTests(unittest.TestCase):
         self.assertNotIn("bogus", app.modules)
         self.assertIn("mouse", app.modules)
 
+    def test_分桶自检能发现不一致(self):
+        """自检会误报"一致"就等于没有自检，所以这条必须测。
+
+        分桶关（无 buckets 文件）时不得报错，只报"未核对"。
+        """
+        storage = Storage(self.td.name)
+        day = "2026-12-11"
+
+        # 无分桶文件 -> 什么都没核对
+        checked, problems = app_main._bucket_consistency(storage, day)
+        self.assertEqual((checked, problems), ([], []))
+
+        kb_daily = storage.daily_path("keyboard")
+        storage.write_csv(kb_daily, ["schema_version", "date", "press_total"],
+                          [{"schema_version": 1, "date": day, "press_total": 393}])
+        storage.write_csv(storage.path("keyboard_buckets.csv"),
+                          ["schema_version", "date", "bucket_start", "key_press"],
+                          [{"schema_version": 1, "date": day,
+                            "bucket_start": "12:30", "key_press": 58}])
+
+        checked, problems = app_main._bucket_consistency(storage, day)
+        self.assertEqual(checked, ["键盘按键"])
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(problems[0], ("键盘按键", 58.0, 393.0))
+
+        # 补齐到一致 -> 无问题
+        storage.write_csv(storage.path("keyboard_buckets.csv"),
+                          ["schema_version", "date", "bucket_start", "key_press"],
+                          [{"schema_version": 1, "date": day,
+                            "bucket_start": "12:30", "key_press": 393}])
+        checked, problems = app_main._bucket_consistency(storage, day)
+        self.assertEqual(checked, ["键盘按键"])
+        self.assertEqual(problems, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

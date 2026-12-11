@@ -81,10 +81,6 @@ class EventBus:
         with self._lock:
             return bool(self._topics.get(topic))
 
-    def subscriber_count(self, topic):
-        with self._lock:
-            return len(self._topics.get(topic, ()))
-
     @property
     def errors(self):
         with self._lock:

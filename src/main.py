@@ -432,6 +432,58 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _as_number(value):
+    """CSV 单元格 -> 数字；空串 / None / 非法 -> None（未采集不是 0）。"""
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bucket_consistency(storage, day):
+    """分桶之和 vs 日表总量，返回 (已核对的面, [(面, 桶和, 日表值)])。
+
+    分桶默认关，没有 *_buckets.csv 不是错误，只报"未核对"。
+    只读，不改任何文件。
+    """
+    def rows(name):
+        return [r for r in storage.read_csv(storage.path(name)) if r.get("date") == day]
+
+    def daily_total(name, column):
+        for row in rows(name):
+            return _as_number(row.get(column))
+        return None
+
+    def bucket_sum(rows_, column):
+        values = [_as_number(r.get(column)) for r in rows_]
+        values = [v for v in values if v is not None]
+        return sum(values) if values else None
+
+    checked, problems = [], []
+
+    def compare(face, buckets, daily_name, daily_column, column, tolerance):
+        if not buckets:
+            return
+        checked.append(face)
+        summed = bucket_sum(buckets, column)
+        total = daily_total(daily_name, daily_column)
+        if summed is None or total is None:
+            return
+        if abs(total - summed) > tolerance:
+            problems.append((face, summed, total))
+
+    compare("键盘按键", rows("keyboard_buckets.csv"),
+            "keyboard_daily.csv", "press_total", "key_press", 0.0)
+
+    mouse_buckets = rows("mouse_buckets.csv")
+    compare("鼠标点击", mouse_buckets, "mouse_daily.csv", "click_total", "click_total", 0.0)
+    compare("光标位移", mouse_buckets, "mouse_daily.csv", "move_px", "move_px", 0.5)
+
+    return checked, problems
+
+
 def cmd_probe(args, cfg, logger):
     app = App(cfg, logger).build()
     print("=" * 58)
@@ -448,8 +500,25 @@ def cmd_probe(args, cfg, logger):
         print("未就绪    :", ", ".join(app.missing), "（对应模块尚未合入）")
     print("配置分段  :", ", ".join(sorted(k for k in cfg.raw if k != "schema_version")))
     print("平台能力  :", app.platform_ctx.describe()["hook_available"])
+
+    day = datetime.now().strftime("%Y-%m-%d")
+    checked, problems = _bucket_consistency(app.storage, day)
+    if not checked:
+        print("分桶自检  : 未开启（%s 无分桶文件，不算错误）" % day)
+    elif not problems:
+        print("分桶自检  : %s 一致（%s）" % (day, " / ".join(checked)))
+    else:
+        for face, summed, total in problems:
+            print("分桶自检  : %s 不一致 —— 桶和 %s ≠ 日表 %s（差 %+g）"
+                  % (face, _fmt_number(summed), _fmt_number(total), summed - total))
+        print("            ↑ 通常是重启前未读回已落盘的桶，见 docs/12-keyboard.md §6.3")
+
     print("=" * 58)
-    return 0
+    return 1 if problems else 0
+
+
+def _fmt_number(value):
+    return ("%.0f" % value) if float(value).is_integer() else ("%.1f" % value)
 
 
 def cmd_test(logger):

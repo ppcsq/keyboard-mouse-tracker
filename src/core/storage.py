@@ -64,13 +64,6 @@ class Storage:
             raise
         return path
 
-    def latest_row(self, path):
-        """取日期最大的一行（用于 UI 显示"最近一天"）。"""
-        rows = self.read_csv(path)
-        if not rows:
-            return None
-        return max(rows, key=lambda r: r.get("date") or "")
-
     # -- JSON ------------------------------------------------------------
     def read_json(self, path):
         try:
