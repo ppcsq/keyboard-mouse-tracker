@@ -172,6 +172,7 @@ class TrayApp:
 
         items.append(pystray.MenuItem("查看图表", self._on_report))
         items.append(pystray.MenuItem("打开数据目录", self._on_open_dir))
+        items.append(pystray.MenuItem("诊断信息", self._on_diagnostics))
 
         settings = [self._render_setting(spec) for spec in (model.get("settings") or [])]
         if settings:
@@ -226,6 +227,15 @@ class TrayApp:
             except Exception as exc:
                 if self._logger is not None:
                     self._logger.warning("生成图表失败: %r", exc)
+
+    def _on_diagnostics(self, icon=None, item=None):
+        fn = self._actions.get("diagnostics")
+        if fn:
+            try:
+                fn()
+            except Exception as exc:
+                if self._logger is not None:
+                    self._logger.warning("生成诊断信息失败: %r", exc)
 
     def _on_toggle_pause(self, icon=None, item=None):
         desired = not self._paused

@@ -6,23 +6,29 @@
     2. 加载模块：按注册表惰性导入，缺失的模块跳过并告警，不得阻断启动
     3. 生命周期：start / stop / 暂停 / 恢复 / 跨天广播
     4. 托盘：把各模块 snapshot 转成统一文本模型交给 ui/tray.py
+    5. 诊断：托盘菜单「诊断信息」→ 写 diagnostics.txt 并打开
 
-命令行：
-    python main.py              # 托盘常驻（正常使用）
-    python main.py --probe      # 只读体检：屏幕尺寸、配置、模块可用性
-    python main.py --test       # 离线测试（不触碰真实输入）
-    python main.py --once       # 启动后打印一次 snapshot 即退出（会写 data/）
-    python main.py --report     # 生成当日分桶图表报告（纯读，不采集）
-    python main.py --no-tray    # 无界面运行，Ctrl+C 退出
+**本文件不提供命令行**（2026-12-11 决定）。所有功能都在托盘菜单里：
+查看图表、打开数据目录、分时段统计、诊断信息、暂停、退出。同一件事只留
+一个入口——多一条 `--report` 就多一处"文档写的和实际点的不一致"的可能。
+
+原来那批开关的归属：
+
+    --report  ->  菜单「查看图表」（原来生成的还是同一份 report.html）
+    --probe   ->  菜单「诊断信息」（结构化的体检结果，比控制台输出更好读）
+    --test    ->  删。单元测试是开发工具，用户不需要在自己的电脑上跑
+    --once    ->  删。打印 JSON 快照，只对开发有用
+    --rawinput->  删。要移动鼠标配合，菜单做不了，且手部距离默认关闭
+    --no-tray ->  删。托盘不可用时程序自己会降级成无界面运行
+
+开发时跑测试：`python -m unittest discover src/tests`，不经过本文件。
 """
 
-import argparse
 import ctypes
 import importlib
 import os
 import sys
 import threading
-import time
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,16 +60,6 @@ MUTEX_NAME = "Local\\input-tracker-singleton"
 # --------------------------------------------------------------------------
 # 格式化（UI 只接收文本，不认识模块字段）
 # --------------------------------------------------------------------------
-def _say(text):
-    """pythonw 下 sys.stdout 为 None，print 会抛 AttributeError 直接弄死进程。"""
-    stream = getattr(sys, "stdout", None)
-    if stream is not None:
-        try:
-            print(text)
-        except OSError:
-            pass
-
-
 def _num(value):
     """千分位；None 原样返回，UI 据此显示"未采集"。"""
     if value is None:
@@ -406,6 +402,7 @@ class App:
         actions = {
             "open_dir": self.open_data_dir,
             "report": self.open_report,
+            "diagnostics": self.open_diagnostics,
             "set_setting": self.set_setting,
             "pause": self.pause,
             "resume": self.resume,
@@ -456,6 +453,88 @@ class App:
                 self.logger.warning("打开浏览器失败（%r），报告在 %s", exc, path)
         return path
 
+    # -- 诊断 ------------------------------------------------------------
+    def diagnostics(self):
+        """原 `--probe` 命令的体检内容，改成托盘点一下。
+
+        为什么留着：报表出现「未采集 / N/A」时，第一件事是确认屏幕换换算出来
+        没有、模块到底装上了没有、Raw Input 是关着还是挂了。这些日志里不记，
+        只能现场问一次。写成文件而不是弹窗，是方便对方整段发过来。
+        """
+        lines = ["input-tracker 诊断",
+                 "时间      : %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                 ""]
+        try:
+            lines.append("屏幕      : %s" % self.screen.describe())
+            lines.append("虚拟桌面  : %d×%d, 显示器 %d 台"
+                         % (self.screen.virtual_width_px,
+                            self.screen.virtual_height_px,
+                            self.screen.monitors))
+            lines.append("换算      : %.2f px/cm, 一屏宽 %.3f 米"
+                         % (self.screen.px_per_cm, self.screen.one_screen_width_m))
+        except Exception as exc:                 # 屏幕信息读不到不该阻断诊断
+            lines.append("屏幕      : 读取失败（%r）" % (exc,))
+
+        lines.append("配置      : %s" % self.cfg.path)
+        lines.append("数据目录  : %s" % self.data_dir)
+        lines.append("已装配    : %s" % (", ".join(self._order) or "（无）"))
+        if self.missing:
+            lines.append("未就绪    : %s" % ", ".join(self.missing))
+        lines.append("暂停中    : %s" % ("是" if self._paused else "否"))
+
+        mouse_cfg = self.cfg.section("mouse")
+        if bool(mouse_cfg.get("high_precision", False)):
+            raw = "已启用（dpi=%s" % mouse_cfg.get("mouse_dpi", 1000)
+            if self.rawinput is not None:
+                raw += " · 源" + ("已启动" if self.rawinput.started else "未启动")
+                if self.rawinput.error:
+                    raw += " · " + str(self.rawinput.error)
+            raw += "）"
+        else:
+            raw = "未启用（mouse.high_precision=false，不统计手部距离）"
+        lines.append("Raw Input : %s" % raw)
+
+        snapshot = self.snapshot_all()
+        lines.append("")
+        for name in self._order:
+            snap = snapshot.get(name) or {}
+            tail = " · " + str(snap.get("error")) if snap.get("error") else ""
+            lines.append("模块 %-8s: state=%s%s" % (name, snap.get("state"), tail))
+        kb = (snapshot.get("keyboard") or {}).get("today") or {}
+        mouse = (snapshot.get("mouse") or {}).get("today") or {}
+        move = mouse.get("move") or {}
+        click = mouse.get("click") or {}
+        lines.append("今日      : 键 %s 次 · 光标 %s · 点击 %s 次"
+                     % (_num(kb.get("press_total")), _m(move.get("screen_m")),
+                        _num(click.get("total"))))
+
+        day = self.clock.today()
+        checked, problems = _bucket_consistency(self.storage, day)
+        lines.append("")
+        if not checked:
+            lines.append("分桶自检  : 未开启（%s 无分桶文件，不算错误）" % day)
+        elif not problems:
+            lines.append("分桶自检  : %s 一致（%s）" % (day, " / ".join(checked)))
+        else:
+            for face, summed, total in problems:
+                lines.append("分桶自检  : %s 不一致 —— 桶和 %s ≠ 日表 %s（差 %+g）"
+                             % (face, _fmt_number(summed), _fmt_number(total),
+                                summed - total))
+            lines.append("            ↑ 通常是当天重启过、旧桶没读回已落盘的部分，"
+                         "见 docs/12-keyboard.md §6.3")
+        return lines
+
+    def open_diagnostics(self):
+        path = os.path.join(ROOT, "diagnostics.txt")
+        with open(path, "w", encoding="utf-8", newline="\r\n") as fh:
+            fh.write("\n".join(self.diagnostics()) + "\n")
+        self.logger.info("诊断信息: %s", path)
+        try:
+            os.startfile(path)                   # noqa: S606
+        except (AttributeError, OSError) as exc:
+            self.logger.warning("打开诊断文件失败（%r），文件在 %s", exc, path)
+        return path
+
 
 def _safe_save(config, logger):
     try:
@@ -492,24 +571,8 @@ def release_single_instance(handle):
 
 
 # --------------------------------------------------------------------------
-# 命令行
+# 诊断用的只读读取（不改任何文件）
 # --------------------------------------------------------------------------
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="input-tracker 输入行为统计")
-    parser.add_argument("--probe", action="store_true", help="只读体检，不采集不写盘")
-    parser.add_argument("--test", action="store_true", help="离线测试，不触碰真实输入")
-    parser.add_argument("--once", action="store_true", help="启动并打印一次后退出")
-    parser.add_argument("--report", nargs="?", const="", default=None, metavar="DATE",
-                        help="生成分桶图表报告（默认今天，可指定 YYYY-MM-DD）")
-    parser.add_argument("--rawinput", nargs="?", const="10", default=None,
-                        metavar="SECONDS",
-                        help="Raw Input 诊断：采集并打印 counts 与设备清单后退出")
-    parser.add_argument("--no-tray", action="store_true", help="无界面运行")
-    parser.add_argument("--config", default=CONFIG_PATH, help="配置文件路径")
-    parser.add_argument("--verbose", action="store_true", help="输出 debug 日志")
-    return parser.parse_args(argv)
-
-
 def _as_number(value):
     """CSV 单元格 -> 数字；空串 / None / 非法 -> None（未采集不是 0）。"""
     if value in (None, ""):
@@ -562,163 +625,29 @@ def _bucket_consistency(storage, day):
     return checked, problems
 
 
-def cmd_probe(args, cfg, logger):
-    app = App(cfg, logger).build()
-    print("=" * 58)
-    print("屏幕      :", app.screen.describe())
-    print("虚拟桌面  : %d×%d, 显示器 %d 台"
-          % (app.screen.virtual_width_px, app.screen.virtual_height_px,
-             app.screen.monitors))
-    print("换算      : %.2f px/cm, 一屏宽 %.3f 米"
-          % (app.screen.px_per_cm, app.screen.one_screen_width_m))
-    print("配置      :", cfg.path)
-    print("数据目录  :", app.data_dir)
-    print("已装配    :", ", ".join(app._order) or "（无）")
-    if app.missing:
-        print("未就绪    :", ", ".join(app.missing), "（对应模块尚未合入）")
-    print("配置分段  :", ", ".join(sorted(k for k in cfg.raw if k != "schema_version")))
-    print("平台能力  :", app.platform_ctx.describe()["hook_available"])
-    high_precision = bool(cfg.section("mouse").get("high_precision", False))
-    dpi = cfg.section("mouse").get("mouse_dpi", 1000)
-    print("Raw Input :", ("已启用（手部距离按 dpi=%s 换算）" % dpi) if high_precision
-          else "未启用（mouse.high_precision=false，不统计手部距离）")
-
-    day = datetime.now().strftime("%Y-%m-%d")
-    checked, problems = _bucket_consistency(app.storage, day)
-    if not checked:
-        print("分桶自检  : 未开启（%s 无分桶文件，不算错误）" % day)
-    elif not problems:
-        print("分桶自检  : %s 一致（%s）" % (day, " / ".join(checked)))
-    else:
-        for face, summed, total in problems:
-            print("分桶自检  : %s 不一致 —— 桶和 %s ≠ 日表 %s（差 %+g）"
-                  % (face, _fmt_number(summed), _fmt_number(total), summed - total))
-        print("            ↑ 通常是重启前未读回已落盘的桶，见 docs/12-keyboard.md §6.3")
-
-    print("=" * 58)
-    return 1 if problems else 0
-
-
-def cmd_rawinput(args):
-    """Raw Input 诊断：启动采集、按秒打印 counts，结束打印设备清单。
-
-    只读：不写 data/、不抢单实例互斥体、不影响正在运行的托盘。
-    """
-    from platform_win import RawInputSource
-
-    try:
-        duration = max(1.0, float(args.rawinput))
-    except (TypeError, ValueError):
-        print("秒数应为数字，收到：%r" % (args.rawinput,))
-        return 1
-
-    source = RawInputSource()
-    if not source.start():
-        print("Raw Input 启动失败：%s" % (source.error or "未知原因"))
-        return 1
-
-    desc = source.describe()
-    print("Raw Input : 已就绪（允许设备 %d 个，过滤 %d 个）"
-          % (desc["allowed"], len(desc["filtered"])))
-    for name in desc["filtered"]:
-        print("            已过滤：%s" % name)
-    print("请持续移动鼠标 %d 秒……" % int(duration))
-
-    total = 0.0
-    deadline = time.time() + duration
-    try:
-        while time.time() < deadline:
-            time.sleep(1.0)
-            step = source.take()
-            total += step
-            print("  +%-9.0f 累计 %-10.0f counts" % (step, total))
-    except KeyboardInterrupt:
-        pass
-    finally:
-        source.stop()
-
-    print("结束      : 累计 %.0f counts" % total)
-    if total <= 0:
-        print("            ↑ 未收到位移。若鼠标确实动过，说明设备被过滤了——"
-              "把上面『已过滤』的名字贴出来，再判断要不要放宽 VIRTUAL_DEVICE_MARKERS")
-        return 1
-    return 0
-
-
 def _fmt_number(value):
     return ("%.0f" % value) if float(value).is_integer() else ("%.1f" % value)
 
 
-def cmd_test(logger):
-    import unittest
-    tests_dir = os.path.join(HERE, "tests")
-    if tests_dir not in sys.path:
-        sys.path.insert(0, tests_dir)
-    loader = unittest.TestLoader()
-    suite = loader.discover(tests_dir, pattern="test_*.py")
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
-def cmd_once(app, logger):
-    app.start()
-    time.sleep(1.0)
-    snapshot = app.snapshot_all()
-    print("=" * 58)
-    for name in app._order:
-        print("[%s]" % name)
-        print(json_dumps(snapshot.get(name)))
-    print("=" * 58)
-    app.stop()
-    return 0
-
-
-def json_dumps(obj):
-    import json
+def _notify_already_running():
+    """没有控制台了，静默退出会被当成"双击没反应"。给一个原生提示框。"""
+    text = "input-tracker 已经在运行，请查看托盘区图标。"
     try:
-        return json.dumps(obj, ensure_ascii=False, indent=2)
-    except TypeError:
-        return repr(obj)
+        ctypes.windll.user32.MessageBoxW(None, text, "input-tracker", 0x40)
+    except Exception:
+        pass
 
 
-def cmd_report(args):
-    """生成分桶图表报告。纯读 data/，不采集、不写盘、不抢单实例互斥体。"""
-    import report as report_mod
-    day = (args.report or "").strip() or datetime.now().strftime("%Y-%m-%d")
-    try:
-        datetime.strptime(day, "%Y-%m-%d")
-    except ValueError:
-        print("日期格式应为 YYYY-MM-DD，收到：%r" % day)
-        return 1
-    path = report_mod.write_report(DATA_DIR, day, REPORTS_DIR)
-    print("报告已生成：%s" % path)
-    return 0
-
-
-def main(argv=None):
-    args = parse_args(argv)
-    level = "debug" if args.verbose else None
-    logger = setup_logging("debug" if args.verbose else "info", LOG_DIR)
-    cfg = Config.load(args.config, logger)
-
-    if args.test:
-        return cmd_test(logger)
-
-    if args.probe:
-        return cmd_probe(args, cfg, logger)
-
-    if args.report is not None:
-        return cmd_report(args)
-
-    if args.rawinput is not None:
-        return cmd_rawinput(args)
+def main():
+    logger = setup_logging("info", LOG_DIR)
+    cfg = Config.load(CONFIG_PATH, logger)
 
     handle = None
-    if cfg.global_section.get("single_instance", True) and not args.once:
+    if cfg.global_section.get("single_instance", True):
         handle = acquire_single_instance()
         if handle is False:
             logger.warning("已有实例在运行，本次启动退出（避免双倍计数）")
-            _say("input-tracker 已在运行。")
+            _notify_already_running()
             return 2
     try:
         app = App(cfg, logger).build()
@@ -727,12 +656,10 @@ def main(argv=None):
 
         app.start()
         try:
-            if args.once:
-                return cmd_once(app, logger)
             from ui import tray as tray_mod
-            if args.no_tray or not tray_mod.available():
-                if not args.no_tray:
-                    logger.warning("托盘不可用（%r），改为无界面运行", tray_mod.import_error())
+            if not tray_mod.available():
+                # 托盘不可用不阻断采集：降级成无界面，日志里留证据
+                logger.warning("托盘不可用（%r），改为无界面运行", tray_mod.import_error())
                 app.run_headless()
             else:
                 app.run_tray()

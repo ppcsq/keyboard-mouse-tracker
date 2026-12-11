@@ -18,16 +18,15 @@ pythonw.exe 直接执行：没有任何自解压、没有打包引导、没有�
 
     dist/InputTracker/
         python/                 嵌入式解释器，自带，不读系统环境变量
-            python.exe          控制台版，给 --probe / --report 用
+            python.exe          控制台版，留给自检与排查
             pythonw.exe         无窗口版，托盘常驻用这个
             python310.zip       标准库
             python310._pth      已改写：加 Lib\\site-packages + import site
             Lib/site-packages/  pystray / Pillow / six
         app/
-            src/                源码
+            src/                源码（不含 tests）
             data/ logs/ reports/ config.json   首次运行自动生成
-        InputTracker.cmd        启动托盘
-        Report.cmd              生成并打开当天图表
+        InputTracker.cmd        启动托盘。程序没有命令行，这是唯一入口
         README.txt              给收到的人看
 """
 
@@ -209,12 +208,13 @@ def copy_src(out):
     src_dst = out / "app" / "src"
 
     def ignore(dirpath, names):
-        skip = {n for n in names if n == "__pycache__" or n.endswith((".pyc", ".pyo"))}
-        return skip
+        """测试目录不进分发包：用户拿到程序不需要跑单元测试，
+        那批用例是开发时的回归网，留在仓库里就够。"""
+        return {n for n in names
+                if n in ("__pycache__", "tests")
+                or n.endswith((".pyc", ".pyo"))}
 
     shutil.copytree(ROOT / "src", src_dst, ignore=ignore)
-    # 测试留在包里：纯离线、不发输入，用户能自己 `python.exe
-    # app\src\main.py --test` 验一遍环境，比"相信我"有用。
     return src_dst
 
 
@@ -227,38 +227,28 @@ popd
 endlocal
 """
 
-REPORT_LAUNCHER = """@echo off
-rem input-tracker: render today's report and open it in the default browser.
-setlocal
-pushd "%~dp0"
-"python\\python.exe" "app\\src\\main.py" --report
-popd
-endlocal
-pause
-"""
-
 README = """input-tracker - 键鼠行为统计（Windows 免安装）
 ================================================
 
 启动
     双击 InputTracker.cmd。托盘区出现图标即开始统计。
     程序只累计次数，不记录任何按键内容、窗口标题、屏幕画面。
+    没有命令行参数，所有操作都在托盘右键菜单里。
 
-看数据
-    右键托盘图标
-      「查看图表」      用默认浏览器打开当天图表（每次覆盖同一份 report.html）
-      「打开数据目录」  app\\data 下的 CSV，一天一行
-
-设置
-    右键菜单「分时段统计」，默认关闭。打开后按 15 分钟切桶，能看出作息分布。
-
-退出
-    右键图标 -> 退出。直接关掉黑窗口不等于退出，程序在托盘里活着。
+托盘菜单
+    查看图表      用默认浏览器打开当天图表（每次覆盖同一份 report.html）
+    打开数据目录  app\\data 下的 CSV，一天一行
+    诊断信息      生成 app\\diagnostics.txt 并打开。
+                  报表显示"未采集"或数字不对时，先看这个文件
+    分时段统计    默认关闭。打开后按 15 分钟切桶，能看出作息分布
+    暂停记录      停下采集，图标加一道斜杠
+    退出          彻底退出
 
 目录说明
     app\\data\\         采集结果
     app\\logs\\         运行日志，出问题先看这里
     app\\reports\\      图表 HTML
+    app\\diagnostics.txt 最近一次诊断结果
     app\\config.json    配置，程序退出时才写完整
 
 不需要联网，不写注册表，不装服务，不申请管理员权限。
@@ -279,7 +269,6 @@ def write_text(path, text, encoding="utf-8", newline="\r\n"):
 def write_launchers(out):
     # .cmd 用 ASCII + CRLF：中文注释在 GBK 控制台下会变乱码甚至截断命令
     write_text(out / "InputTracker.cmd", LAUNCHER, "ascii")
-    write_text(out / "Report.cmd", REPORT_LAUNCHER, "ascii")
     # 记事本要 BOM 才认 UTF-8（老版本会按 GBK 读成乱码）
     write_text(out / "README.txt", README, "utf-8-sig")
 
@@ -297,7 +286,8 @@ def _run(cmd, timeout=120):
 
 def verify(out):
     py = out / "python" / "python.exe"
-    main_py = out / "app" / "src" / "main.py"
+    src = out / "app" / "src"
+    root = out / "app"
 
     say("自检 1/2  : 导入")
     code = (
@@ -308,25 +298,36 @@ def verify(out):
         "import PIL, pystray;"
         "print('OK tray=%s pillow=%s pystray=%s' % "
         "(tray.available(), PIL.__version__, pystray.__name__))"
-    ).format(src=str(out / "app" / "src"))
+    ).format(src=str(src))
     done = _run([str(py), "-c", code])
     if done.returncode != 0 or "OK" not in done.stdout:
         say((done.stdout or "") + (done.stderr or ""))
         fail("打包后的解释器 import 失败（见上）")
     say("            " + done.stdout.strip())
 
-    say("自检 2/2  : main.py --probe")
-    done = _run([str(py), str(main_py), "--probe"])
+    # 程序没有命令行，所以这里不能靠跑 --probe 自检，直接装配一遍再要诊断文本。
+    # 等价于用户点托盘的「诊断信息」，能一次验到屏幕换算、模块装配、Raw Input。
+    say("自检 2/2  : 装配模块 + 诊断")
+    code = (
+        "import sys, os, logging\n"
+        "sys.path.insert(0, r'{src}')\n"
+        "import main\n"
+        "from core import Config\n"
+        "cfg = Config.load(os.path.join(r'{root}', 'config.json'))\n"
+        "app = main.App(cfg, logging.getLogger('verify')).build()\n"
+        "print('\\n'.join(app.diagnostics()))\n"
+    ).format(src=str(src), root=str(root))
+    done = _run([str(py), "-c", code])
     if done.returncode != 0:
         say((done.stdout or "") + (done.stderr or ""))
-        fail("--probe 退出码 %d" % done.returncode)
+        fail("装配自检退出码 %d" % done.returncode)
     body = (done.stdout or "").strip()
-    for must in ("已装配", "mouse", "keyboard"):
+    for must in ("屏幕", "已装配", "mouse", "keyboard"):
         if must not in body:
             say(body)
-            fail("--probe 输出里没有 %r，模块没装配上" % must)
+            fail("诊断输出里没有 %r，模块没装配上" % must)
     for line in body.splitlines():
-        if any(k in line for k in ("屏幕", "换算", "已装配", "Raw Input")):
+        if any(k in line for k in ("屏幕", "换算", "已装配", "Raw Input", "今日")):
             say("            " + line.strip())
 
 

@@ -219,7 +219,7 @@ class RawInputSource:
         self._hwnd = None
 
     def describe(self):
-        """诊断信息，供 --probe / --rawinput 打印。"""
+        """诊断信息：允许/过滤的设备清单，供托盘「诊断信息」使用。"""
         return {
             "available": IS_WINDOWS,
             "started": self.started,
