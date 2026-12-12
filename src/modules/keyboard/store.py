@@ -4,7 +4,7 @@
 文件（仅本模块读写）:
     data/keyboard_keys.csv     单键明细长表（唯一事实来源）
     data/keyboard_daily.csv    基础层，一天一行（press_total 由明细现算）
-    data/keyboard_buckets.csv  15 分钟分桶（默认开）
+    data/keyboard_slots.csv  15 分钟时段（默认开）
     data/keyboard_state.json   今日累计，用于重启继承（只按日，无"本次开机"）
 
 写入:
@@ -21,13 +21,13 @@ from datetime import datetime
 SCHEMA_VERSION = 1
 KEYS_NAME = "keyboard_keys.csv"
 DAILY_NAME = "keyboard_daily.csv"
-BUCKETS_NAME = "keyboard_buckets.csv"
+SLOTS_NAME = "keyboard_slots.csv"
 STATE_NAME = "keyboard_state.json"
 
 KEYS_FIELDS = ["schema_version", "date", "key", "count"]
 # 基础层只留总数与作息；press_total 与 keys.csv 同一时刻现算
 DAILY_FIELDS = ["schema_version", "date", "press_total", "first_key", "last_key"]
-BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "key_press"]
+SLOT_FIELDS = ["schema_version", "date", "slot_start", "key_press"]
 
 def keys_path(data_dir):
     return os.path.join(data_dir, KEYS_NAME)
@@ -37,8 +37,8 @@ def daily_path(data_dir):
     return os.path.join(data_dir, DAILY_NAME)
 
 
-def buckets_path(data_dir):
-    return os.path.join(data_dir, BUCKETS_NAME)
+def slots_path(data_dir):
+    return os.path.join(data_dir, SLOTS_NAME)
 
 
 def state_path(data_dir):
@@ -134,9 +134,9 @@ def upsert_daily(path, row):
 
 
 # --------------------------------------------------------------------------
-# 可选层：15 分钟分桶
+# 可选层：15 分钟时段
 # --------------------------------------------------------------------------
-def read_buckets(path):
+def read_slots(path):
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
             return list(csv.DictReader(fh))
@@ -144,20 +144,20 @@ def read_buckets(path):
         return []
 
 
-def load_today_buckets(path, date, to_index=None):
-    """读回该日已落盘的桶，返回 {桶号: 次数}。
+def load_today_slots(path, date, to_index=None):
+    """读回该日已落盘的时段，返回 {时段编号: 次数}。
 
-    重启继承用：进程内 `_buckets` 从空开始，而 `upsert_buckets` 是**整日块覆盖**，
-    不先把已落盘的行读回来，第一次 flush 就会把当天此前的桶全部抹掉。
-    标签 -> 桶号的换算由调用方传入（store 不依赖 metrics）。
+    重启继承用：进程内 `_slots` 从空开始，而 `upsert_slots` 是**整日块覆盖**，
+    不先把已落盘的行读回来，第一次 flush 就会把当天此前的时段全部抹掉。
+    标签 -> 时段编号的换算由调用方传入（store 不依赖 metrics）。
     """
     if to_index is None:
         return {}
     result = {}
-    for row in read_buckets(path):
+    for row in read_slots(path):
         if row.get("date") != date:
             continue
-        index = to_index(row.get("bucket_start"))
+        index = to_index(row.get("slot_start"))
         if index is None:
             continue
         try:
@@ -169,21 +169,21 @@ def load_today_buckets(path, date, to_index=None):
     return result
 
 
-def upsert_buckets(path, date, buckets):
-    """整日块替换该 date 的所有桶行；只写非零桶，按 bucket_start 升序。
+def upsert_slots(path, date, slots):
+    """整日块替换该 date 的所有时段行；只写非零时段，按 slot_start 升序。
 
-    `buckets` 是 {bucket_start("HH:MM"): 次数}，由 module 用
-    metrics.bucket_label() 转换后传入（store 不依赖 metrics）。
+    `slots` 是 {slot_start("HH:MM"): 次数}，由 module 用
+    metrics.slot_label() 转换后传入（store 不依赖 metrics）。
     """
-    rows = [r for r in read_buckets(path) if r.get("date") and r["date"] != date]
-    for label, count in sorted(buckets.items()):
+    rows = [r for r in read_slots(path) if r.get("date") and r["date"] != date]
+    for label, count in sorted(slots.items()):
         count = int(count)
         if count <= 0:
             continue
         rows.append({"schema_version": SCHEMA_VERSION, "date": date,
-                     "bucket_start": label, "key_press": count})
-    rows.sort(key=lambda r: (r.get("date", ""), r.get("bucket_start", "")))
-    return _atomic_csv(path, BUCKET_FIELDS, rows)
+                     "slot_start": label, "key_press": count})
+    rows.sort(key=lambda r: (r.get("date", ""), r.get("slot_start", "")))
+    return _atomic_csv(path, SLOT_FIELDS, rows)
 
 
 # --------------------------------------------------------------------------

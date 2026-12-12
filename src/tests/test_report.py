@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""分桶图表报告测试。不碰真实输入，只读临时目录里的假 CSV。
+"""时段图表报告测试。不碰真实输入，只读临时目录里的假 CSV。
 
 只守会悄悄坏掉的东西：
-    1. 桶号与标签互转（23:45 边界）
+    1. 时段编号与标签互转（23:45 边界）
     2. 读取只取指定日期，跨日不串
     3. 横轴：08:00–18:00 基准、超出向两侧扩展、两端对齐整点、凌晨事件不被裁掉
-    4. 米/px 由日表反算；日表缺失时用分桶求和兜底
-    5. 分桶关时给提示块，不画空图
+    4. 米/px 由日表反算；日表缺失时用时段求和兜底
+    5. 时段关时给提示块，不画空图
     6. 生成的 HTML 不含任何外链（离线红线）
     7. 无数据日不崩
 
@@ -29,7 +29,7 @@ import report                                                                  #
 KB_DAILY = """schema_version,date,press_total,first_key,last_key
 1,2026-12-11,1200,09:02:11,21:51:03
 """
-KB_BUCKETS = """schema_version,date,bucket_start,key_press
+KB_SLOTS = """schema_version,date,slot_start,key_press
 1,2026-12-11,09:00,400
 1,2026-12-11,09:15,600
 1,2026-12-11,21:45,200
@@ -37,7 +37,7 @@ KB_BUCKETS = """schema_version,date,bucket_start,key_press
 MS_DAILY = """schema_version,date,move_px,screen_m,click_total,click_left,click_right,click_middle,click_x1,click_x2,first_move,last_move
 1,2026-12-11,10000,2.5,30,20,10,0,0,0,09:02:11,21:51:03
 """
-MS_BUCKETS = """schema_version,date,bucket_start,click_total,move_px
+MS_SLOTS = """schema_version,date,slot_start,click_total,move_px
 1,2026-12-11,09:00,10,4000
 1,2026-12-11,10:00,20,6000
 """
@@ -61,12 +61,12 @@ class ReportTests(unittest.TestCase):
 
     def _full(self):
         self._write("keyboard_daily.csv", KB_DAILY)
-        self._write("keyboard_buckets.csv", KB_BUCKETS)
+        self._write("keyboard_slots.csv", KB_SLOTS)
         self._write("mouse_daily.csv", MS_DAILY)
-        self._write("mouse_buckets.csv", MS_BUCKETS)
+        self._write("mouse_slots.csv", MS_SLOTS)
 
     # -- 标签 ------------------------------------------------------------
-    def test_桶号与标签互转(self):
+    def test_时段编号与标签互转(self):
         self.assertEqual(report.index_to_label(0), "00:00")
         self.assertEqual(report.index_to_label(95), "23:45")
         self.assertEqual(report.label_to_index("09:15"), 37)
@@ -76,19 +76,19 @@ class ReportTests(unittest.TestCase):
     # -- 读取与裁剪 ------------------------------------------------------
     def test_读取只取指定日期(self):
         self._full()
-        self._write("keyboard_buckets.csv", KB_BUCKETS + "1,2026-12-10,09:00,999\n")
+        self._write("keyboard_slots.csv", KB_SLOTS + "1,2026-12-10,09:00,999\n")
         day = report.load_day(self.dir, "2026-12-11")
-        self.assertEqual(sum(day["keyboard"]["buckets"].values()), 1200)
-        self.assertNotIn(999, day["keyboard"]["buckets"].values())
+        self.assertEqual(sum(day["keyboard"]["slots"].values()), 1200)
+        self.assertNotIn(999, day["keyboard"]["slots"].values())
 
     def test_横轴基准窗口是8点到18点(self):
-        """事件全落在 08:00–18:00 内时，横轴恰为 40 个桶，不随事件多少收缩。"""
-        self._write("keyboard_buckets.csv",
-                    "schema_version,date,bucket_start,key_press\n"
+        """事件全落在 08:00–18:00 内时，横轴恰为 40 个时段，不随事件多少收缩。"""
+        self._write("keyboard_slots.csv",
+                    "schema_version,date,slot_start,key_press\n"
                     "1,2026-12-11,09:00,400\n1,2026-12-11,14:30,300\n")
         day = report.load_day(self.dir, "2026-12-11")
         self.assertEqual(report.trim_range(day), (32, 71))     # 08:00 – 18:00
-        self.assertEqual(report.WORK_BUCKETS, 40)
+        self.assertEqual(report.WORK_SLOTS, 40)
         self.assertEqual(report.window_labels((32, 71)), ("08:00", "18:00"))
 
     def test_横轴超出基准时向两侧扩展(self):
@@ -100,8 +100,8 @@ class ReportTests(unittest.TestCase):
     def test_横轴两端都落在整点(self):
         """不变量：first 与 last+1 都是 4 的倍数，否则刻度标签会错位。"""
         for label in ("00:15", "02:00", "06:30", "09:00", "18:30", "23:45"):
-            self._write("keyboard_buckets.csv",
-                        "schema_version,date,bucket_start,key_press\n"
+            self._write("keyboard_slots.csv",
+                        "schema_version,date,slot_start,key_press\n"
                         "1,2026-12-11,%s,10\n" % label)
             day = report.load_day(self.dir, "2026-12-11")
             first, last = report.trim_range(day)
@@ -110,8 +110,8 @@ class ReportTests(unittest.TestCase):
 
     def test_横轴凌晨事件仍在窗口内(self):
         """事件全在基准之外时，窗口必须跨过基准把事件包进来，不能裁掉。"""
-        self._write("keyboard_buckets.csv",
-                    "schema_version,date,bucket_start,key_press\n"
+        self._write("keyboard_slots.csv",
+                    "schema_version,date,slot_start,key_press\n"
                     "1,2026-12-11,02:00,50\n1,2026-12-11,02:30,20\n")
         day = report.load_day(self.dir, "2026-12-11")
         first, last = report.trim_range(day)
@@ -123,17 +123,17 @@ class ReportTests(unittest.TestCase):
         self.assertAlmostEqual(day["m_per_px"], 2.5 / 10000, places=12)
         self.assertAlmostEqual(report.move_meters(day, 4000), 1.0, places=9)
 
-    def test_日表缺失时用分桶求和兜底(self):
-        self._write("keyboard_buckets.csv", KB_BUCKETS)
+    def test_日表缺失时用时段求和兜底(self):
+        self._write("keyboard_slots.csv", KB_SLOTS)
         day = report.load_day(self.dir, "2026-12-11")
         self.assertEqual(day["keyboard"]["press_total"], 1200)
 
     # -- 绘图 ------------------------------------------------------------
-    def test_无分桶时给提示不画图(self):
+    def test_无时段时给提示不画图(self):
         self._write("keyboard_daily.csv", KB_DAILY)
         svg = report.build_chart_svg(report.load_day(self.dir, "2026-12-11"))
         self.assertNotIn("<svg", svg)
-        self.assertIn("该日没有分桶数据", svg)
+        self.assertIn("该日没有时段数据", svg)
 
     # -- HTML ------------------------------------------------------------
     def test_报告离线无外链(self):
@@ -288,14 +288,14 @@ class KeyboardTests(unittest.TestCase):
         self.assertLess(report._kb_level(1, steps),
                         report._kb_level(1000, steps))
 
-    def test_分桶关不影响键位图(self):
-        """键位图读 keyboard_keys.csv，与 bucket_enabled 无关。"""
+    def test_时段关不影响键位图(self):
+        """键位图读 keyboard_keys.csv，与 slot_enabled 无关。"""
         self._write("keyboard_daily.csv", KB_DAILY)
         self._write("keyboard_keys.csv", KB_KEYS)
         html = report.render_html(report.load_day(self.dir, "2026-12-11"))
         self.assertIn("键盘键位", html)
         self.assertIn("A · 120 次", html)                    # 悬停提示里有次数
-        self.assertIn("该日没有分桶数据", html)                # 柱状图仍是提示块
+        self.assertIn("该日没有时段数据", html)                # 柱状图仍是提示块
 
 
 if __name__ == "__main__":

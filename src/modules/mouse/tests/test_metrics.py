@@ -7,7 +7,7 @@
 不读真实光标、不读真实按键、不落真实数据目录、不 sleep。
 
 只守会悄悄坏掉的东西：距离口径（逐帧累加）、跳变过滤、首帧只记位置、
-光标失败后不产生假位移、首末时间口径、桶号、派生（click_total）、
+光标失败后不产生假位移、首末时间口径、时段编号、派生（click_total）、
 分项关闭写空串（未采集≠0）、空日判定、未采集语义、换算、12 列契约。
 直线累加、抖动、连击这类与 module 层重复或一眼可见的不测。
 """
@@ -82,17 +82,17 @@ class MoveDistanceTests(unittest.TestCase):
         self.assertEqual(metrics.hms(move["last_move"]), "09:00:02")
 
 
-class BucketTests(unittest.TestCase):
-    """§3.1 桶号：本地时间 hour*60+minute // 15。"""
+class SlotTests(unittest.TestCase):
+    """§3.1 时段编号：本地时间 hour*60+minute // 15。"""
 
-    def test_桶号与标签(self):
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
-        self.assertEqual(metrics.bucket_label(95), "23:45")
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 11, 0, 0, 0)), 0)
+    def test_时段编号与标签(self):
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
+        self.assertEqual(metrics.slot_label(95), "23:45")
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 11, 0, 0, 0)), 0)
 
-    def test_桶边界(self):
-        self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 14, 59))), "09:00")
-        self.assertEqual(metrics.bucket_label(metrics.bucket_of(datetime(2026, 12, 10, 9, 15, 0))), "09:15")
+    def test_时段边界(self):
+        self.assertEqual(metrics.slot_label(metrics.slot_of(datetime(2026, 12, 10, 9, 14, 59))), "09:00")
+        self.assertEqual(metrics.slot_label(metrics.slot_of(datetime(2026, 12, 10, 9, 15, 0))), "09:15")
 
 
 class ConversionTests(unittest.TestCase):
@@ -167,13 +167,13 @@ class PayloadTests(unittest.TestCase):
     def test_视图字段集合(self):
         move = walk([(0, 0), (100, 0)])
         view = metrics.move_view(move, MM_PER_PX, 2)
-        self.assertEqual(set(view), {"move_px", "screen_m", "buckets_active"})
-        self.assertEqual(view["buckets_active"], 2)
-        self.assertEqual(metrics.move_view(move, MM_PER_PX, None)["buckets_active"],
+        self.assertEqual(set(view), {"move_px", "screen_m", "slots_active"})
+        self.assertEqual(view["slots_active"], 2)
+        self.assertEqual(metrics.move_view(move, MM_PER_PX, None)["slots_active"],
                          None)
         # 手部开启时才多出 hand_m：UI 靠"字段在不在"决定显示还是整段隐藏
         with_hand = metrics.move_view(move, MM_PER_PX, 2, hand_m=0.05)
-        self.assertEqual(set(with_hand), {"move_px", "screen_m", "buckets_active", "hand_m"})
+        self.assertEqual(set(with_hand), {"move_px", "screen_m", "slots_active", "hand_m"})
         self.assertAlmostEqual(with_hand["hand_m"], 0.05, places=6)
         click = metrics.new_click()
         metrics.apply_clicks(click, [4])

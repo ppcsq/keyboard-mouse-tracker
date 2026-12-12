@@ -3,7 +3,7 @@
 
 三个文件、两种频率：
     data/mouse_daily.csv     一天一行，12 列（移动 + 点击合并），10 min + 跨天 + stop
-    data/mouse_buckets.csv   15 分钟分桶，只写非零桶，整日块覆盖；默认开启
+    data/mouse_slots.csv   15 分钟时段，只写非零时段，整日块覆盖；默认开启
     data/mouse_state.json    今日/本次开机累计，30 s + 跨天 + stop，不随历史增长
 
 所有 I/O 都走 core/storage.Storage（内部已是 .tmp + os.replace 原子写），
@@ -19,7 +19,7 @@ except ImportError:        # 作为测试/独立文件被导入
 
 SCHEMA_VERSION = 1
 DAILY_NAME = "mouse_daily.csv"
-BUCKET_NAME = "mouse_buckets.csv"
+SLOT_NAME = "mouse_slots.csv"
 STATE_NAME = "mouse_state.json"
 
 # §2.1：13 列。顺序即文件列序。
@@ -30,8 +30,8 @@ DAILY_FIELDS = [
     "first_move", "last_move",
 ]
 
-# §2.3：分桶表 5 列。
-BUCKET_FIELDS = ["schema_version", "date", "bucket_start", "click_total", "move_px"]
+# §2.3：时段表 5 列。
+SLOT_FIELDS = ["schema_version", "date", "slot_start", "click_total", "move_px"]
 
 
 MOVE_COLUMNS = ("move_px", "screen_m", "hand_m", "first_move", "last_move")
@@ -46,8 +46,8 @@ def daily_path(storage):
     return storage.daily_path("mouse")
 
 
-def bucket_path(storage):
-    return storage.path(BUCKET_NAME)
+def slot_path(storage):
+    return storage.path(SLOT_NAME)
 
 
 def state_path(storage):
@@ -134,23 +134,23 @@ def daily_has_date(storage, day):
 
 
 # --------------------------------------------------------------------------
-# 分桶表（§3.2：只写非零桶，整日块覆盖该 date 的所有行）
+# 时段表（§3.2：只写非零时段，整日块覆盖该 date 的所有行）
 # --------------------------------------------------------------------------
-def read_buckets(storage):
-    return storage.read_csv(bucket_path(storage))
+def read_slots(storage):
+    return storage.read_csv(slot_path(storage))
 
 
-def load_today_buckets(storage, day, minutes=metrics.BUCKET_MINUTES):
-    """读回该日已落盘的桶，返回 {桶号: {"click_total": int, "move_px": float}}。
+def load_today_slots(storage, day, minutes=metrics.SLOT_MINUTES):
+    """读回该日已落盘的时段，返回 {时段编号: {"click_total": int, "move_px": float}}。
 
-    重启继承用：进程内 `_buckets` 从空开始，而 `upsert_buckets` 是**整日块覆盖**，
-    不先把已落盘的行读回来，第一次 flush 就会把当天此前的桶全部抹掉。
+    重启继承用：进程内 `_slots` 从空开始，而 `upsert_slots` 是**整日块覆盖**，
+    不先把已落盘的行读回来，第一次 flush 就会把当天此前的时段全部抹掉。
     """
     result = {}
-    for row in read_buckets(storage):
+    for row in read_slots(storage):
         if row.get("date") != day:
             continue
-        index = metrics.bucket_index(row.get("bucket_start"), minutes)
+        index = metrics.slot_index(row.get("slot_start"), minutes)
         if index is None:
             continue
         try:
@@ -160,22 +160,22 @@ def load_today_buckets(storage, day, minutes=metrics.BUCKET_MINUTES):
             continue
         if clicks <= 0 and px <= 0.0:
             continue
-        slot = result.setdefault(index, metrics.new_bucket())
+        slot = result.setdefault(index, metrics.new_slot())
         slot["click_total"] += clicks
         slot["move_px"] += px
     return result
 
 
-def upsert_buckets(storage, day, buckets, minutes=metrics.BUCKET_MINUTES):
-    """buckets: {桶号: {"click_total": int, "move_px": float}}。
+def upsert_slots(storage, day, slots, minutes=metrics.SLOT_MINUTES):
+    """slots: {时段编号: {"click_total": int, "move_px": float}}。
 
-    覆盖该 date 的全部桶行（其他日期不动），按 bucket_start 升序。
-    全零桶不写：夜间不产生行，UI 画曲线时按 96 格补零。
+    覆盖该 date 的全部时段行（其他日期不动），按 slot_start 升序。
+    全零时段不写：夜间不产生行，UI 画曲线时按 96 格补零。
     """
-    path = bucket_path(storage)
-    rows = [r for r in read_buckets(storage) if r.get("date") and r["date"] != day]
-    for index in sorted(buckets):
-        slot = buckets[index]
+    path = slot_path(storage)
+    rows = [r for r in read_slots(storage) if r.get("date") and r["date"] != day]
+    for index in sorted(slots):
+        slot = slots[index]
         clicks = int(slot["click_total"])
         px = float(slot["move_px"])
         if clicks <= 0 and px <= 0.0:
@@ -183,12 +183,12 @@ def upsert_buckets(storage, day, buckets, minutes=metrics.BUCKET_MINUTES):
         rows.append({
             "schema_version": SCHEMA_VERSION,
             "date": day,
-            "bucket_start": metrics.bucket_label(index, minutes),
+            "slot_start": metrics.slot_label(index, minutes),
             "click_total": clicks,
             "move_px": fmt_px(px),
         })
-    rows.sort(key=lambda r: (r.get("date", ""), r.get("bucket_start", "")))
-    storage.write_csv(path, BUCKET_FIELDS, rows)
+    rows.sort(key=lambda r: (r.get("date", ""), r.get("slot_start", "")))
+    storage.write_csv(path, SLOT_FIELDS, rows)
     return path
 
 

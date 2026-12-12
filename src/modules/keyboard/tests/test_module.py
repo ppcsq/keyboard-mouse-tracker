@@ -8,7 +8,7 @@
 
 只守会悄悄坏掉的东西：热路径无 I/O、落盘分级、落盘失败暴露与自愈、
 空日不写、未收录 VK 不置 dirty、跨天清零与不继承、重启逐键相加、
-分桶只写非零桶 / 跨天不串 / 重启不丢 / 之和一致、hook 降级仍采样。
+时段只写非零时段 / 跨天不串 / 重启不丢 / 之和一致、hook 降级仍采样。
 配置项集合、快照字段、hook 各分支、stop 耗时这类一眼可见或走不到的不测。
 """
 
@@ -197,7 +197,7 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(os.path.exists(store.keys_path(self.dir)), "不该生成 keys.csv")
         self.assertFalse(os.path.exists(store.daily_path(self.dir)), "不该生成 daily.csv")
         self.assertFalse(os.path.exists(store.state_path(self.dir)), "不该生成 state.json")
-        self.assertFalse(os.path.exists(store.buckets_path(self.dir)), "不该生成 buckets.csv")
+        self.assertFalse(os.path.exists(store.slots_path(self.dir)), "不该生成 slots.csv")
 
     def test_no_disk_io_on_press_path(self):
         self.mod._press(0x41, ts=0.0)
@@ -332,11 +332,11 @@ class ModuleTests(unittest.TestCase):
             self.mod.stop()
 
 
-class BucketTests(unittest.TestCase):
-    """15 分钟分桶。"""
+class SlotTests(unittest.TestCase):
+    """15 分钟时段。"""
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="kbbucket_")
+        self.dir = tempfile.mkdtemp(prefix="kbslot_")
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.clock = FakeClock(datetime(2026, 12, 10, 9, 0, 0))
         self.mod = None
@@ -350,11 +350,11 @@ class BucketTests(unittest.TestCase):
         return self.mod
 
     def read(self):
-        rows = store.read_buckets(store.buckets_path(self.dir))
-        return [(r["date"], r["bucket_start"], int(r["key_press"])) for r in rows]
+        rows = store.read_slots(store.slots_path(self.dir))
+        return [(r["date"], r["slot_start"], int(r["key_press"])) for r in rows]
 
-    def test_分桶_只写非零桶(self):
-        mod = self.make_module(bucket_enabled=True)
+    def test_时段_只写非零时段(self):
+        mod = self.make_module(slot_enabled=True)
         self.clock.dt = datetime(2026, 12, 10, 9, 1, 0)
         mod._press(0x41, ts=0.0)
         self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
@@ -362,25 +362,25 @@ class BucketTests(unittest.TestCase):
         mod.save_tables(force=True)
         self.assertEqual(self.read(), [("2026-12-10", "09:00", 1),
                                        ("2026-12-10", "09:15", 1)],
-                         "全天空桶不得写成行")
+                         "全天空时段不得写成行")
 
-    def test_分桶_跨天清空且不串日(self):
-        mod = self.make_module(bucket_enabled=True)
+    def test_时段_跨天清空且不串日(self):
+        mod = self.make_module(slot_enabled=True)
         self.clock.dt = datetime(2026, 12, 10, 23, 50, 0)
         mod._press(0x41, ts=0.0)
 
         self.clock.dt = datetime(2026, 12, 11, 0, 5, 0)
         mod.on_rollover(self.clock.dt)
-        self.assertEqual(mod.snapshot()["today"]["buckets_active"], 0, "跨天后今日桶必须清空")
+        self.assertEqual(mod.snapshot()["today"]["slots_active"], 0, "跨天后今日时段必须清空")
 
         mod._press(0x41, ts=0.0)
         mod.save_tables(force=True)
         self.assertEqual(self.read(), [("2026-12-10", "23:45", 1),
                                        ("2026-12-11", "00:00", 1)],
-                         "昨日桶先落盘，今日从 00:00 重新开始")
+                         "昨日时段先落盘，今日从 00:00 重新开始")
 
-    def test_分桶_键盘计数之和等于press_total(self):
-        mod = self.make_module(bucket_enabled=True)
+    def test_时段_键盘计数之和等于press_total(self):
+        mod = self.make_module(slot_enabled=True)
         for minute, count in ((0, 3), (16, 2), (59, 4)):
             self.clock.dt = datetime(2026, 12, 10, 10, minute, 0)
             for _ in range(count):
@@ -388,11 +388,11 @@ class BucketTests(unittest.TestCase):
         mod.save_tables(force=True)
         self.assertEqual(sum(row[2] for row in self.read()), 9)
         daily = store.read_daily(store.daily_path(self.dir))
-        self.assertEqual(int(daily[0]["press_total"]), 9, "桶计数之和必须等于 press_total")
+        self.assertEqual(int(daily[0]["press_total"]), 9, "时段计数之和必须等于 press_total")
 
-    def test_分桶_重启不丢当天已落盘的桶(self):
-        """回归：`upsert_buckets` 是整日块覆盖，重启后若不读回就会抹掉当天此前的桶。"""
-        mod = self.make_module(bucket_enabled=True)
+    def test_时段_重启不丢当天已落盘的时段(self):
+        """回归：`upsert_slots` 是整日块覆盖，重启后若不读回就会抹掉当天此前的时段。"""
+        mod = self.make_module(slot_enabled=True)
         self.clock.dt = datetime(2026, 12, 10, 9, 1, 0)
         mod._press(0x41, ts=0.0)
         self.clock.dt = datetime(2026, 12, 10, 9, 20, 0)
@@ -401,15 +401,15 @@ class BucketTests(unittest.TestCase):
         mod.stop()
         self.assertEqual(len(self.read()), 2)
 
-        # 新进程：同一天、同一天已落盘两个桶
+        # 新进程：同一天、同一天已落盘两个时段
         second = kb_module.KeyboardModule(
-            cfg={"bucket_enabled": True}, bus=FakeBus(), clock=self.clock,
+            cfg={"slot_enabled": True}, bus=FakeBus(), clock=self.clock,
             data_dir=self.dir, read_fn=lambda vk: False,
             platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
         second.start()
         try:
-            self.assertEqual(second.snapshot()["today"]["buckets_active"], 2,
-                             "重启后已落盘的桶必须读回内存")
+            self.assertEqual(second.snapshot()["today"]["slots_active"], 2,
+                             "重启后已落盘的时段必须读回内存")
             self.clock.dt = datetime(2026, 12, 10, 9, 35, 0)
             second._press(0x41, ts=0.0)
             second.save_tables(force=True)
@@ -418,14 +418,14 @@ class BucketTests(unittest.TestCase):
         self.assertEqual(self.read(), [("2026-12-10", "09:00", 1),
                                        ("2026-12-10", "09:15", 1),
                                        ("2026-12-10", "09:30", 1)],
-                         "重启前的桶不得被抹掉")
+                         "重启前的时段不得被抹掉")
         daily = store.read_daily(store.daily_path(self.dir))
         self.assertEqual(int(daily[0]["press_total"]),
                          sum(row[2] for row in self.read()),
-                         "桶之和必须仍等于继承后的 press_total")
+                         "时段之和必须仍等于继承后的 press_total")
 
-    def test_分桶_跨天不读回昨日桶(self):
-        mod = self.make_module(bucket_enabled=True)
+    def test_时段_跨天不读回昨日时段(self):
+        mod = self.make_module(slot_enabled=True)
         self.clock.dt = datetime(2026, 12, 10, 23, 50, 0)
         mod._press(0x41, ts=0.0)
         mod.save_tables(force=True)
@@ -433,13 +433,13 @@ class BucketTests(unittest.TestCase):
 
         self.clock.dt = datetime(2026, 12, 11, 0, 5, 0)
         second = kb_module.KeyboardModule(
-            cfg={"bucket_enabled": True}, bus=FakeBus(), clock=self.clock,
+            cfg={"slot_enabled": True}, bus=FakeBus(), clock=self.clock,
             data_dir=self.dir, read_fn=lambda vk: False,
             platform_ctx=FakePlatformCtx(hookhost=FakeHookHost()))
         second.start()
         try:
-            self.assertEqual(second.snapshot()["today"]["buckets_active"], 0,
-                             "换日不继承：昨日桶绝不进今日")
+            self.assertEqual(second.snapshot()["today"]["slots_active"], 0,
+                             "换日不继承：昨日时段绝不进今日")
         finally:
             second.stop()
 

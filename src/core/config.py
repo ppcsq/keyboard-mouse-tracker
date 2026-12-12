@@ -21,9 +21,9 @@ GLOBAL_DEFAULTS = {
     "paused": False,            # 启动时是否处于暂停状态
     "single_instance": True,    # 防止重复启动导致双倍计数
     "autostart": True,          # 用户意图；启动时同步到「启动」文件夹
-    # 分时段统计：一个开关管两个模块，装配时由 main 注入模块 cfg。
-    "bucket_enabled": True,
-    "bucket_minutes": 15,
+    # 时段统计：一个开关管两个模块，装配时由 main 注入模块 cfg。
+    "slot_enabled": True,
+    "slot_minutes": 15,
 }
 
 # 保留键：不属于任何模块，也不允许模块写入
@@ -32,7 +32,7 @@ RESERVED_TOP = ("schema_version", "global")
 # 全局开关键：唯一来源是 global 段，模块段落里**不落盘**。
 # 模块 default_config() 仍保留这两项作独立运行/测试的兜底，但写回文件时剔除，
 # 避免 config.json 里出现两个同名开关、用户改了却不生效。
-GLOBAL_OVERRIDE_KEYS = ("bucket_enabled", "bucket_minutes")
+GLOBAL_OVERRIDE_KEYS = ("slot_enabled", "slot_minutes")
 
 
 class Config:

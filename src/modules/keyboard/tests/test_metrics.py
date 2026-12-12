@@ -6,8 +6,8 @@
 
 不装钩子、不轮询真实键盘、不 sleep。
 
-只守会悄悄坏掉的东西：键名映射与唯一性、类别派生一致性、桶号与累加、
-逐键相加（重启不翻倍）、列契约、零桶不落盘、坏文件容忍、隐私不落 VK。
+只守会悄悄坏掉的东西：键名映射与唯一性、类别派生一致性、时段编号与累加、
+逐键相加（重启不翻倍）、列契约、零时段不落盘、坏文件容忍、隐私不落 VK。
 配置项集合、排序、单键计数这类一眼可见的不测。
 """
 
@@ -132,22 +132,22 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(restored["key_counts"], {"1": 2})
 
 
-class BucketTests(unittest.TestCase):
-    """桶号与标签。"""
+class SlotTests(unittest.TestCase):
+    """时段编号与标签。"""
 
-    def test_bucket_of(self):
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 0, 0)), 0)
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 9, 14)), 36)
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 9, 15)), 37)
-        self.assertEqual(metrics.bucket_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
+    def test_slot_of(self):
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 10, 0, 0)), 0)
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 10, 9, 14)), 36)
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 10, 9, 15)), 37)
+        self.assertEqual(metrics.slot_of(datetime(2026, 12, 10, 23, 59, 59)), 95)
 
-    def test_bump_bucket_accumulates(self):
-        buckets = {}
+    def test_bump_slot_accumulates(self):
+        slots = {}
         dt = datetime(2026, 12, 10, 9, 5)
-        self.assertEqual(metrics.bump_bucket(buckets, dt), 36)
-        metrics.bump_bucket(buckets, dt, 4)
-        self.assertEqual(buckets, {36: 5})
-        self.assertEqual(set(buckets), {36}, "不同桶不得混算")
+        self.assertEqual(metrics.bump_slot(slots, dt), 36)
+        metrics.bump_slot(slots, dt, 4)
+        self.assertEqual(slots, {36: 5})
+        self.assertEqual(set(slots), {36}, "不同时段不得混算")
 
 
 class RisingEdgeTests(unittest.TestCase):
@@ -191,15 +191,15 @@ class StoreTests(unittest.TestCase):
         row = store.build_daily_row(c, "2026-12-10", None, None)
         self.assertEqual(row["press_total"], 3, "press_total 必须等于 key_counts 之和")
 
-    def test_buckets_header_and_zero_filter(self):
-        path = store.buckets_path(self.dir)
-        store.upsert_buckets(path, "2026-12-10", {"09:00": 5, "09:15": 0, "09:30": -1})
+    def test_slots_header_and_zero_filter(self):
+        path = store.slots_path(self.dir)
+        store.upsert_slots(path, "2026-12-10", {"09:00": 5, "09:15": 0, "09:30": -1})
         with open(path, encoding="utf-8-sig") as fh:
             header = fh.readline().strip()
-        self.assertEqual(header, "schema_version,date,bucket_start,key_press")
-        rows = store.read_buckets(path)
-        self.assertEqual([(r["bucket_start"], int(r["key_press"])) for r in rows],
-                         [("09:00", 5)], "零与负数桶不得落盘")
+        self.assertEqual(header, "schema_version,date,slot_start,key_press")
+        rows = store.read_slots(path)
+        self.assertEqual([(r["slot_start"], int(r["key_press"])) for r in rows],
+                         [("09:00", 5)], "零与负数时段不得落盘")
 
     def test_broken_files_tolerated(self):
         keys = store.keys_path(self.dir)

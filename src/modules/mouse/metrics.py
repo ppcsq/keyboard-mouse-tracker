@@ -5,12 +5,12 @@
     移动：move_px 是事实，screen_m 落盘与 snapshot 时现算（每行用它自己那天的
           屏幕尺寸，不回算历史）。不估算手部距离：系统查不到 DPI，误差可达 ±50%。
     点击：五键次数是事实，total 是五键之和，现算。不区分单击/双击。
-    分桶：桶号用本地时间 hour*60+minute，不能用 timestamp()//900（非整 15 分钟
+    时段：时段编号用本地时间 hour*60+minute，不能用 timestamp()//900（非整 15 分钟
           偏移的时区会错位）。与 keyboard 同算法但各自实现，不跨模块 import。
 
 硬约束:
     - 不 import 任何 Win32 绑定，不读文件，不取系统时间（时间由参数传入）
-    - 距离逐帧累加，只保留跳变过滤：单帧位移 > max_jump_px 既不计距离也不计入桶
+    - 距离逐帧累加，只保留跳变过滤：单帧位移 > max_jump_px 既不计距离也不计入时段
       （防锁屏/UAC 恢复时的假位移）
     - 本文件的所有函数都可在离线测试中直接调用，不依赖线程与落盘
 """
@@ -27,8 +27,8 @@ INCH_MM = 25.4
 FALLBACK_DPI = 1000.0                 # mouse_dpi 非法时的兜底
 FALLBACK_MM_PER_PX = INCH_MM / 96.0   # ScreenInfo 不可用时的 96 DPI 兜底
 
-BUCKET_MINUTES = 15
-BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
+SLOT_MINUTES = 15
+SLOTS_PER_DAY = 24 * 60 // SLOT_MINUTES      # 96
 
 
 # --------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def apply_move(move, pos, wall_ts, max_jump_px=2500.0):
     """处理一帧光标位置，返回本帧计入的位移（px）；未计入返回 0.0。
 
     - 首帧（last_pos 为 None）只记录位置，不产生距离
-    - 位移 > max_jump_px：视为瞬移，**既不计距离也不计入桶**，但 last_pos 已更新
+    - 位移 > max_jump_px：视为瞬移，**既不计距离也不计入时段**，但 last_pos 已更新
     `pos is None`（GetCursorPos 失败）由调用方 drop_position 处理，不进本函数。
     """
     prev = move["last_pos"]
@@ -82,26 +82,26 @@ def drop_position(move):
 
 
 # --------------------------------------------------------------------------
-# 分桶（§3：15 分钟一格，0..95）
+# 时段（§3：15 分钟一格，0..95）
 # --------------------------------------------------------------------------
-def new_bucket():
-    """一个桶的累加值。click_total 与 move_px 分别累加，互不影响。"""
+def new_slot():
+    """一个时段的累加值。click_total 与 move_px 分别累加，互不影响。"""
     return {"click_total": 0, "move_px": 0.0}
 
 
-def bucket_of(dt, minutes=BUCKET_MINUTES):
-    """本地时间 -> 桶号。用 hour*60+minute，时区偏移非整 15 分钟也不会错位。"""
+def slot_of(dt, minutes=SLOT_MINUTES):
+    """本地时间 -> 时段编号。用 hour*60+minute，时区偏移非整 15 分钟也不会错位。"""
     return (dt.hour * 60 + dt.minute) // minutes
 
 
-def bucket_label(index, minutes=BUCKET_MINUTES):
-    """桶号 -> "HH:MM"（桶起点）。"""
+def slot_label(index, minutes=SLOT_MINUTES):
+    """时段编号 -> "HH:MM"（时段起点）。"""
     start = index * minutes
     return "%02d:%02d" % (start // 60, start % 60)
 
 
-def bucket_index(label, minutes=BUCKET_MINUTES):
-    """"HH:MM" -> 桶号；非法返回 None（重启读回分桶时用）。"""
+def slot_index(label, minutes=SLOT_MINUTES):
+    """"HH:MM" -> 时段编号；非法返回 None（重启读回时段时用）。"""
     if not label:
         return None
     try:
@@ -174,18 +174,18 @@ def hms(value):
         return ""
 
 
-def move_view(move, mm_per_px, buckets_active, hand_m=None):
+def move_view(move, mm_per_px, slots_active, hand_m=None):
     """snapshot.today.move。
 
     hand_m：手部行程（米）。None 表示**未采集**（Raw Input 未开启），此时该键
     不出现在字段集合里——UI 据此整段隐藏，而不是显示 0 或 "—"。
-    buckets_active：分桶关时 None（未采集），开时是非零桶数（0 表示观测到 0）。
+    slots_active：时段关时 None（未采集），开时是非零时段数（0 表示观测到 0）。
     """
     px = float(move["move_px"])
     view = {
         "move_px": round(px, 1),
         "screen_m": round(screen_meters(px, mm_per_px), 3),
-        "buckets_active": buckets_active,
+        "slots_active": slots_active,
     }
     if hand_m is not None:
         view["hand_m"] = round(float(hand_m), 3)

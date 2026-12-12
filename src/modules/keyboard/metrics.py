@@ -4,7 +4,7 @@
 单一事实来源:
     计数只存在于 key_counts（键名 -> 次数）。
     press_total 与 9 个类别一律由 derived_totals() 现算，不存储、不缓存。
-    15 分钟分桶只保存「桶号 -> 次数」，与键名明细互不关联。
+    15 分钟时段只保存「时段编号 -> 次数」，与键名明细互不关联。
 
 硬约束:
     - 不 import 任何 Win32 绑定
@@ -15,7 +15,7 @@
 CATEGORIES = ("alpha", "digit", "numpad", "punct", "modifier",
               "function", "navigation", "system", "other")
 
-BUCKET_MINUTES = 15
+SLOT_MINUTES = 15
 
 # --------------------------------------------------------------------------
 # 键名表（VK -> 键名）。未收录的 VK 返回 None，即不采集
@@ -110,7 +110,7 @@ def watched_vks():
 # 计数器（§5.3）
 # --------------------------------------------------------------------------
 def new_counters():
-    """{"key_counts": {}}。活跃时长与峰值不落盘，改由分桶派生。"""
+    """{"key_counts": {}}。活跃时长与峰值不落盘，改由时段派生。"""
     return {"key_counts": {}}
 
 
@@ -162,7 +162,7 @@ def rising_edges(prev_state, curr_state):
 def counters_view(counters):
     """snapshot.today 结构（§5.2）：只有派生字段。
 
-    `buckets_active` 由 module 追加（它依赖开关与桶字典，不属于纯计数）。
+    `slots_active` 由 module 追加（它依赖开关与时段字典，不属于纯计数）。
     """
     return derived_totals(counters["key_counts"])
 
@@ -190,24 +190,24 @@ def counters_from_payload(payload):
 
 
 # --------------------------------------------------------------------------
-# 15 分钟分桶
+# 15 分钟时段
 # --------------------------------------------------------------------------
-def bucket_of(dt):
-    """本地时间 -> 桶号 0..95。
+def slot_of(dt):
+    """本地时间 -> 时段编号 0..95。
 
     用 hour*60+minute 而不是 timestamp()//900：后者在 UTC+5:45 这类
     非整 15 分钟偏移的时区会整体错位。
     """
-    return (dt.hour * 60 + dt.minute) // BUCKET_MINUTES
+    return (dt.hour * 60 + dt.minute) // SLOT_MINUTES
 
 
-def bucket_label(index):
-    """桶号 -> "HH:MM"（00:00 / 00:15 / ... / 23:45）。"""
-    return "%02d:%02d" % (index * BUCKET_MINUTES // 60, index * BUCKET_MINUTES % 60)
+def slot_label(index):
+    """时段编号 -> "HH:MM"（00:00 / 00:15 / ... / 23:45）。"""
+    return "%02d:%02d" % (index * SLOT_MINUTES // 60, index * SLOT_MINUTES % 60)
 
 
-def bucket_index(label):
-    """"HH:MM" -> 桶号；非法返回 None（重启读回分桶时用）。"""
+def slot_index(label):
+    """"HH:MM" -> 时段编号；非法返回 None（重启读回时段时用）。"""
     if not label:
         return None
     try:
@@ -216,11 +216,11 @@ def bucket_index(label):
         return None
     if not (0 <= hh <= 23 and 0 <= mm <= 59):
         return None
-    return (hh * 60 + mm) // BUCKET_MINUTES
+    return (hh * 60 + mm) // SLOT_MINUTES
 
 
-def bump_bucket(buckets, dt, n=1):
-    """把一次事件累加到 dt 所属的桶，返回桶号。纯整数运算。"""
-    index = bucket_of(dt)
-    buckets[index] = buckets.get(index, 0) + n
+def bump_slot(slots, dt, n=1):
+    """把一次事件累加到 dt 所属的时段，返回时段编号。纯整数运算。"""
+    index = slot_of(dt)
+    slots[index] = slots.get(index, 0) + n
     return index

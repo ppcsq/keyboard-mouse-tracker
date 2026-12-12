@@ -150,9 +150,9 @@ class App:
 
             defaults = cls.default_config()
             section = self.cfg.register_module(name, defaults)
-            # 分时段统计是全局开关，注入到模块 cfg 但不落盘（config.json 只有 global 一份）
+            # 时段统计是全局开关，注入到模块 cfg 但不落盘（config.json 只有 global 一份）
             module_cfg = dict(section)
-            for key in ("bucket_enabled", "bucket_minutes"):
+            for key in ("slot_enabled", "slot_minutes"):
                 if key in self.cfg.global_section:
                     module_cfg[key] = self.cfg.global_section[key]
             try:
@@ -294,10 +294,10 @@ class App:
     def settings_model(self):
         """托盘可操作的配置项。tray 只按 type 渲染，不认识字段名。"""
         return [
-            {"key": "global.bucket_enabled",
-             "label": "分时段统计",
+            {"key": "global.slot_enabled",
+             "label": "时段统计",
              "type": "bool",
-             "value": bool(self.cfg.global_section.get("bucket_enabled", True))},
+             "value": bool(self.cfg.global_section.get("slot_enabled", True))},
             {"key": "global.autostart",
              "label": "开机自启",
              "type": "bool",
@@ -306,8 +306,8 @@ class App:
 
     def set_setting(self, key, value):
         """托盘回调入口。白名单分发，未知键直接拒绝。"""
-        if key == "global.bucket_enabled":
-            self.set_bucket_enabled(value)
+        if key == "global.slot_enabled":
+            self.set_slot_enabled(value)
             return
         if key == "global.autostart":
             self.set_autostart(value)
@@ -320,21 +320,21 @@ class App:
         _safe_save(self.cfg, self.logger)
         set_autostart(enabled)
 
-    def set_bucket_enabled(self, enabled):
+    def set_slot_enabled(self, enabled):
         """写配置并让已装配模块立即生效，不重启模块。"""
         enabled = bool(enabled)
-        self.cfg.set_global("bucket_enabled", enabled)
+        self.cfg.set_global("slot_enabled", enabled)
         _safe_save(self.cfg, self.logger)
-        minutes = self.cfg.global_section.get("bucket_minutes", 15)
+        minutes = self.cfg.global_section.get("slot_minutes", 15)
         for name in self._order:
-            apply_bucket = getattr(self.modules[name], "apply_bucket", None)
-            if not callable(apply_bucket):
+            apply_slot = getattr(self.modules[name], "apply_slot", None)
+            if not callable(apply_slot):
                 continue
             try:
-                apply_bucket(enabled, minutes)
+                apply_slot(enabled, minutes)
             except Exception as exc:
-                self.logger.warning("模块 %s 切换分桶失败: %r", name, exc)
-        self.logger.info("分时段统计：%s", "开" if enabled else "关")
+                self.logger.warning("模块 %s 切换时段失败: %r", name, exc)
+        self.logger.info("时段统计：%s", "开" if enabled else "关")
 
     def _tooltip(self, snapshot):
         bits = []
@@ -418,7 +418,7 @@ class App:
                 self.logger.warning("模块 %s 落盘失败: %r", name, exc)
 
     def open_report(self):
-        """生成当日分桶图表并用默认浏览器打开。纯读 data/，不采集。"""
+        """生成当日时段图表并用默认浏览器打开。纯读 data/，不采集。"""
         import report as report_mod
         self.flush_modules()                     # 否则最多看到 10 分钟前的数据
         day = self.clock.today()
@@ -433,7 +433,7 @@ class App:
 
     # -- 诊断 ------------------------------------------------------------
     def diagnostics(self):
-        """确认屏幕换算、模块状态、Raw Input、今日数值、分桶自检。"""
+        """确认屏幕换算、模块状态、Raw Input、今日数值、时段自检。"""
         lines = ["keyboard-mouse-tracker 诊断",
                  "时间      : %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                  ""]
@@ -482,18 +482,18 @@ class App:
                         _num(click.get("total"))))
 
         day = self.clock.today()
-        checked, problems = _bucket_consistency(self.storage, day)
+        checked, problems = _slot_consistency(self.storage, day)
         lines.append("")
         if not checked:
-            lines.append("分桶自检  : 未开启（%s 无分桶文件，不算错误）" % day)
+            lines.append("时段自检  : 未开启（%s 无时段文件，不算错误）" % day)
         elif not problems:
-            lines.append("分桶自检  : %s 一致（%s）" % (day, " / ".join(checked)))
+            lines.append("时段自检  : %s 一致（%s）" % (day, " / ".join(checked)))
         else:
             for face, summed, total in problems:
-                lines.append("分桶自检  : %s 不一致 —— 桶和 %s ≠ 日表 %s（差 %+g）"
+                lines.append("时段自检  : %s 不一致 —— 时段合计 %s ≠ 日表 %s（差 %+g）"
                              % (face, _fmt_number(summed), _fmt_number(total),
                                 summed - total))
-            lines.append("            ↑ 通常是当天重启过、旧桶没读回已落盘的部分，"
+            lines.append("            ↑ 通常是当天重启过、旧时段没读回已落盘的部分，"
                          "见 docs/12-keyboard.md §6.3")
         return lines
 
@@ -597,8 +597,8 @@ def _as_number(value):
         return None
 
 
-def _bucket_consistency(storage, day):
-    """分桶之和 vs 日表总量，返回 (已核对的面, [(面, 桶和, 日表值)])。只读。"""
+def _slot_consistency(storage, day):
+    """时段之和 vs 日表总量，返回 (已核对的面, [(面, 时段合计, 日表值)])。只读。"""
     def rows(name):
         return [r for r in storage.read_csv(storage.path(name)) if r.get("date") == day]
 
@@ -607,30 +607,30 @@ def _bucket_consistency(storage, day):
             return _as_number(row.get(column))
         return None
 
-    def bucket_sum(rows_, column):
+    def slot_sum(rows_, column):
         values = [_as_number(r.get(column)) for r in rows_]
         values = [v for v in values if v is not None]
         return sum(values) if values else None
 
     checked, problems = [], []
 
-    def compare(face, buckets, daily_name, daily_column, column, tolerance):
-        if not buckets:
+    def compare(face, slots, daily_name, daily_column, column, tolerance):
+        if not slots:
             return
         checked.append(face)
-        summed = bucket_sum(buckets, column)
+        summed = slot_sum(slots, column)
         total = daily_total(daily_name, daily_column)
         if summed is None or total is None:
             return
         if abs(total - summed) > tolerance:
             problems.append((face, summed, total))
 
-    compare("键盘按键", rows("keyboard_buckets.csv"),
+    compare("键盘按键", rows("keyboard_slots.csv"),
             "keyboard_daily.csv", "press_total", "key_press", 0.0)
 
-    mouse_buckets = rows("mouse_buckets.csv")
-    compare("鼠标点击", mouse_buckets, "mouse_daily.csv", "click_total", "click_total", 0.0)
-    compare("光标位移", mouse_buckets, "mouse_daily.csv", "move_px", "move_px", 0.5)
+    mouse_slots = rows("mouse_slots.csv")
+    compare("鼠标点击", mouse_slots, "mouse_daily.csv", "click_total", "click_total", 0.0)
+    compare("光标位移", mouse_slots, "mouse_daily.csv", "move_px", "move_px", 0.5)
 
     return checked, problems
 

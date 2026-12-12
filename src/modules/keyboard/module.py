@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""键盘模块：按键计数、分类派生、15 分钟分桶（规格见 docs/12-keyboard.md）。
+"""键盘模块：按键计数、分类派生、15 分钟时段（规格见 docs/12-keyboard.md）。
 
 两种采集模式（§2）:
     poll（默认）: GetAsyncKeyState 定时轮询上升沿，**不安装任何钩子**，对杀软友好
@@ -8,14 +8,14 @@
 职责边界（架构文档 §3.1）:
     - 不调用 SetWindowsHookEx；钩子只存在于 platform/hookhost.py
     - 只读写 data/keyboard_keys.csv、data/keyboard_daily.csv、
-      data/keyboard_buckets.csv、data/keyboard_state.json
+      data/keyboard_slots.csv、data/keyboard_state.json
     - 只读 config 的 keyboard 段
     - 按键热路径内不做磁盘 I/O、不做日志格式化
 
 隐私（§1.2 修订版）:
     落盘只有键名与次数；vk 在 metrics.key_name() 内转成键名后即丢弃。
     不记录顺序、不记录时间戳、不做组合键识别。
-    15 分钟分桶只存桶内按键总数，不与键名关联。
+    15 分钟时段只存时段内按键总数，不与键名关联。
 """
 
 import ctypes
@@ -125,8 +125,8 @@ class KeyboardModule:
             "enabled": True,
             "mode": "poll",              # "poll" | "hook"
             "poll_hz": 50,
-            "bucket_enabled": True,
-            "bucket_minutes": 15,
+            "slot_enabled": True,
+            "slot_minutes": 15,
             "count_injected": False,     # 仅 hook 模式有效
         }
         # 注：没有"是否记录键名"的开关，记录每键次数是核心功能（§5）
@@ -145,7 +145,7 @@ class KeyboardModule:
         self.data_dir = data_dir or _project_data_dir()
         self.keys_file = store.keys_path(self.data_dir)
         self.daily_file = store.daily_path(self.data_dir)
-        self.buckets_file = store.buckets_path(self.data_dir)
+        self.slots_file = store.slots_path(self.data_dir)
         self.state_file = store.state_path(self.data_dir)
 
         self._now = now_fn or self._clock_now
@@ -156,7 +156,7 @@ class KeyboardModule:
 
         self._lock = threading.RLock()
         self._today = metrics.new_counters()
-        self._buckets = {}               # 今日 {桶号: 次数}，跨天清空
+        self._slots = {}               # 今日 {时段编号: 次数}，跨天清空
         self._down = set()
         self._day = self._now().strftime("%Y-%m-%d")
         self._first_key = None
@@ -183,9 +183,9 @@ class KeyboardModule:
         return self.cfg.get("mode", "poll")
 
     @property
-    def bucket_enabled(self):
-        """每次读 cfg：允许中途开关（关闭即停累加、停落盘，历史桶不删）。"""
-        return bool(self.cfg.get("bucket_enabled", False))
+    def slot_enabled(self):
+        """每次读 cfg：允许中途开关（关闭即停累加、停落盘，历史时段不删）。"""
+        return bool(self.cfg.get("slot_enabled", False))
 
     @property
     def effective_mode(self):
@@ -305,7 +305,7 @@ class KeyboardModule:
         """一次物理按下。热路径：只做内存计数。
 
         未收录的 VK 不会进入 key_counts，因此也不置 first/last/dirty，
-        也不进分桶（否则会写出"有时间、无键"的空日行）。
+        也不进时段（否则会写出"有时间、无键"的空日行）。
         """
         if not self.cfg.get("enabled", True):
             return
@@ -314,8 +314,8 @@ class KeyboardModule:
             if name is None:
                 return
             wall = self._now()            # 复用同一次取时间，不额外取钟
-            if self.bucket_enabled:
-                metrics.bump_bucket(self._buckets, wall)
+            if self.slot_enabled:
+                metrics.bump_slot(self._slots, wall)
             if self._first_key is None:
                 self._first_key = wall
             self._last_key = wall
@@ -347,11 +347,11 @@ class KeyboardModule:
     # -- 跨天 ------------------------------------------------------------
     def on_rollover(self, date):
         with self._lock:
-            self.save_tables(force=True)       # 旧的一天必须落表（§6.4 跨天），含全部桶
+            self.save_tables(force=True)       # 旧的一天必须落表（§6.4 跨天），含全部时段
             self.save_state_only()
             self._day = date.strftime("%Y-%m-%d") if isinstance(date, datetime) else str(date)
             metrics.reset_counters(self._today)
-            self._buckets.clear()              # 先落盘再清空，昨日桶绝不进今日
+            self._slots.clear()              # 先落盘再清空，昨日时段绝不进今日
             self._first_key = None
             self._last_key = None
             self._down.clear()
@@ -382,7 +382,7 @@ class KeyboardModule:
             return self.state_file
 
     def save_tables(self, force=False):
-        """写 keys.csv / daily.csv / buckets.csv：10 min + 跨天 + stop（整段重写，代价高）。"""
+        """写 keys.csv / daily.csv / slots.csv：10 min + 跨天 + stop（整段重写，代价高）。"""
         with self._lock:
             counts = self._today["key_counts"]
             if not counts:
@@ -393,31 +393,31 @@ class KeyboardModule:
             row = store.build_daily_row(self._today, self._day, self._first_key, self._last_key)
             store.upsert_daily(self.daily_file, row)
             self._dirty = False
-            self._flush_buckets()          # 与基础层同一落盘时机（§3.2）
+            self._flush_slots()          # 与基础层同一落盘时机（§3.2）
             return row
 
-    def _flush_buckets(self):
-        """只写非零桶，整日块覆盖。关闭开关时不产生任何 buckets 文件。"""
-        if not self.bucket_enabled or not self._buckets:
+    def _flush_slots(self):
+        """只写非零时段，整日块覆盖。关闭开关时不产生任何 slots 文件。"""
+        if not self.slot_enabled or not self._slots:
             return None
-        buckets = {metrics.bucket_label(index): count
-                   for index, count in self._buckets.items() if count > 0}
-        return store.upsert_buckets(self.buckets_file, self._day, buckets)
+        slots = {metrics.slot_label(index): count
+                   for index, count in self._slots.items() if count > 0}
+        return store.upsert_slots(self.slots_file, self._day, slots)
 
-    def apply_bucket(self, enabled, minutes=None):
-        """中途切换分时段统计。`bucket_enabled` 是 property，改 cfg 即生效。
+    def apply_slot(self, enabled, minutes=None):
+        """中途切换时段统计。`slot_enabled` 是 property，改 cfg 即生效。
 
-        关闭前把已累计的桶落盘一次，再停累加——否则最后一段会静默丢失。
+        关闭前把已累计的时段落盘一次，再停累加——否则最后一段会静默丢失。
         """
         enabled = bool(enabled)
         if not enabled:
             try:
-                self._flush_buckets()      # 此刻 property 仍为真，能写
+                self._flush_slots()      # 此刻 property 仍为真，能写
             except Exception:
                 pass
-        self.cfg["bucket_enabled"] = enabled
+        self.cfg["slot_enabled"] = enabled
         if minutes is not None:
-            self.cfg["bucket_minutes"] = max(1, int(minutes))
+            self.cfg["slot_minutes"] = max(1, int(minutes))
 
     def flush(self):
         """立即把内存计数落盘，不等 10 min 定时器。
@@ -472,11 +472,11 @@ class KeyboardModule:
 
     # -- 展示 ------------------------------------------------------------
     def snapshot(self):
-        """只按日统计。buckets_active：关 -> None，开且无事件 -> 0。
+        """只按日统计。slots_active：关 -> None，开且无事件 -> 0。
         """
         with self._lock:
             today = metrics.counters_view(self._today)
-            today["buckets_active"] = self._buckets_active(self._buckets)
+            today["slots_active"] = self._slots_active(self._slots)
             return {
                 "today": today,
                 "first_key": self._first_key.strftime("%H:%M:%S") if self._first_key else None,
@@ -487,10 +487,10 @@ class KeyboardModule:
                 "error": self._error,
             }
 
-    def _buckets_active(self, buckets):
-        if not self.bucket_enabled:
+    def _slots_active(self, slots):
+        if not self.slot_enabled:
             return None
-        return len(buckets)
+        return len(slots)
 
     # -- 内部 ------------------------------------------------------------
     def _restore(self):
@@ -507,11 +507,11 @@ class KeyboardModule:
             self._adopt(metrics.counters_from_payload(state.get("today")), self._today)
             self._first_key = _parse_hms(state.get("first_key"), self._now())
             self._last_key = _parse_hms(state.get("last_key"), self._now())
-            self._restore_buckets(today_str)
+            self._restore_slots(today_str)
         else:
             # 同一进程内换新实例（暂停/恢复）时内存里可能还留着昨日的计数
             metrics.reset_counters(self._today)
-            self._buckets.clear()
+            self._slots.clear()
             self._first_key = None
             self._last_key = None
             self._down.clear()
@@ -521,22 +521,22 @@ class KeyboardModule:
         """重启继承：逐键相加，不做类别层面合并（§6.3）。"""
         metrics.merge_key_counts(target["key_counts"], restored["key_counts"])
 
-    def _restore_buckets(self, today_str):
-        """把该日已落盘的桶读回内存。
+    def _restore_slots(self, today_str):
+        """把该日已落盘的时段读回内存。
 
-        不读回的话，`upsert_buckets` 的整日覆盖会在重启后第一次 flush 时
-        抹掉当天此前的桶。
+        不读回的话，`upsert_slots` 的整日覆盖会在重启后第一次 flush 时
+        抹掉当天此前的时段。
         """
-        if not self.bucket_enabled:
+        if not self.slot_enabled:
             return
         try:
-            loaded = store.load_today_buckets(self.buckets_file, today_str,
-                                              metrics.bucket_index)
+            loaded = store.load_today_slots(self.slots_file, today_str,
+                                              metrics.slot_index)
         except Exception:
-            return                      # 桶文件坏了不阻断采集，最多少画几格
+            return                      # 时段文件坏了不阻断采集，最多少画几格
         if loaded:
-            self._buckets.clear()
-            self._buckets.update(loaded)
+            self._slots.clear()
+            self._slots.update(loaded)
 
     def _on_rollover_event(self, date):
         self.on_rollover(date)

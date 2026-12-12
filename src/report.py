@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""分桶图表报告。
+"""时段图表报告。
 
 职责：
-    读 data/ 里已落盘的五个 CSV，生成一份**单文件 HTML**：15 分钟桶的三分面
+    读 data/ 里已落盘的五个 CSV，生成一份**单文件 HTML**：15 分钟时段的三分面
     柱状图（键盘按键 / 鼠标点击 / 光标位移），以及下方的键盘键位热力图。
 
 硬约束：
@@ -18,33 +18,33 @@
     - 横轴基准窗口 08:00–18:00。实际首末事件超出时向两侧扩展，**始终包含基准窗口**
       ——这样同一天的图不会因为少一次点击就整体缩放，跨日比对也有共同刻度。
     - **横轴两端必须落在整点上**：起点向下取整到整点，终点向上取整到整点。
-      例：末桶是 18:30 那一格（覆盖到 18:45）-> 轴画到 19:00，而不是 18:45。
-    - 空桶不画 0 柱，留空白（未采集 ≠ 观测到 0）。
-    - 分桶关时没有 *_buckets.csv，图表区显示提示，日汇总照常显示。
+      例：末时段是 18:30 那一格（覆盖到 18:45）-> 轴画到 19:00，而不是 18:45。
+    - 空时段不画 0 柱，留空白（未采集 ≠ 观测到 0）。
+    - 时段关时没有 *_slots.csv，图表区显示提示，日汇总照常显示。
 """
 
 import csv
 import math
 import os
 
-BUCKET_MINUTES = 15
-BUCKETS_PER_HOUR = 60 // BUCKET_MINUTES          # 4
-BUCKETS_PER_DAY = 24 * 60 // BUCKET_MINUTES      # 96
+SLOT_MINUTES = 15
+SLOTS_PER_HOUR = 60 // SLOT_MINUTES          # 4
+SLOTS_PER_DAY = 24 * 60 // SLOT_MINUTES      # 96
 
-# 横轴基准窗口：08:00–18:00（桶号 32..71，共 40 个桶）。
+# 横轴基准窗口：08:00–18:00（时段编号 32..71，共 40 个时段）。
 # 08:00 是上班时间，18:00 是下班时间——两者都是整点，且跨度足以覆盖 8 小时工作
 # 加午休。窗口只保证"至少画到这里"，事件超出会扩展。
 WORK_START_HOUR = 8
 WORK_END_HOUR = 18
-WORK_START_BUCKET = WORK_START_HOUR * 60 // BUCKET_MINUTES      # 32
-WORK_END_BUCKET = WORK_END_HOUR * 60 // BUCKET_MINUTES - 1      # 71
-WORK_BUCKETS = WORK_END_BUCKET - WORK_START_BUCKET + 1          # 40
+WORK_START_SLOT = WORK_START_HOUR * 60 // SLOT_MINUTES      # 32
+WORK_END_SLOT = WORK_END_HOUR * 60 // SLOT_MINUTES - 1      # 71
+WORK_SLOTS = WORK_END_SLOT - WORK_START_SLOT + 1          # 40
 
 KEYBOARD_DAILY = "keyboard_daily.csv"
-KEYBOARD_BUCKETS = "keyboard_buckets.csv"
+KEYBOARD_SLOTS = "keyboard_slots.csv"
 KEYBOARD_KEYS = "keyboard_keys.csv"
 MOUSE_DAILY = "mouse_daily.csv"
-MOUSE_BUCKETS = "mouse_buckets.csv"
+MOUSE_SLOTS = "mouse_slots.csv"
 
 # 输出文件名固定，每次覆盖。日报一天看一次，按日命名会让 reports/ 逐日膨胀，
 # 且历史渲染结果本就可由 data/ 里的 CSV 重算，没有留档价值。
@@ -97,30 +97,30 @@ def _to_int(value, default=0):
 
 
 def index_to_label(index):
-    """桶号 -> "HH:MM"。"""
-    minutes = index * BUCKET_MINUTES
+    """时段编号 -> "HH:MM"。"""
+    minutes = index * SLOT_MINUTES
     return "%02d:%02d" % (minutes // 60, minutes % 60)
 
 
 def label_to_index(label):
-    """"HH:MM" -> 桶号。非法返回 None。"""
+    """"HH:MM" -> 时段编号。非法返回 None。"""
     try:
         hour, minute = str(label).split(":")[:2]
-        index = (int(hour) * 60 + int(minute)) // BUCKET_MINUTES
+        index = (int(hour) * 60 + int(minute)) // SLOT_MINUTES
     except (AttributeError, ValueError):
         return None
-    return index if 0 <= index < BUCKETS_PER_DAY else None
+    return index if 0 <= index < SLOTS_PER_DAY else None
 
 
 def load_day(data_dir, date):
-    """读该日全部分桶与日汇总。缺文件不报错，对应字段给空值。"""
+    """读该日全部时段与日汇总。缺文件不报错，对应字段给空值。"""
     day = {
         "date": date,
         "keyboard": {"press_total": None, "first_key": None, "last_key": None,
-                     "buckets": {}, "keys": {}},
+                     "slots": {}, "keys": {}},
         "mouse": {"click_total": None, "move_px": None, "screen_m": None,
-                  "first_move": None, "last_move": None, "buckets": {}},
-        "has_buckets": False,
+                  "first_move": None, "last_move": None, "slots": {}},
+        "has_slots": False,
         "m_per_px": None,
     }
 
@@ -131,13 +131,13 @@ def load_day(data_dir, date):
         day["keyboard"]["first_key"] = row.get("first_key") or None
         day["keyboard"]["last_key"] = row.get("last_key") or None
 
-    for row in _read_rows(os.path.join(data_dir, KEYBOARD_BUCKETS)):
+    for row in _read_rows(os.path.join(data_dir, KEYBOARD_SLOTS)):
         if row.get("date") != date:
             continue
-        index = label_to_index(row.get("bucket_start"))
+        index = label_to_index(row.get("slot_start"))
         count = _to_int(row.get("key_press"))
         if index is not None and count > 0:
-            day["keyboard"]["buckets"][index] = count
+            day["keyboard"]["slots"][index] = count
 
     # 逐键明细：键位热力图的唯一来源。同一键可能出现在多行（历史合并过），累加。
     for row in _read_rows(os.path.join(data_dir, KEYBOARD_KEYS)):
@@ -158,18 +158,18 @@ def load_day(data_dir, date):
         day["mouse"]["first_move"] = row.get("first_move") or None
         day["mouse"]["last_move"] = row.get("last_move") or None
 
-    for row in _read_rows(os.path.join(data_dir, MOUSE_BUCKETS)):
+    for row in _read_rows(os.path.join(data_dir, MOUSE_SLOTS)):
         if row.get("date") != date:
             continue
-        index = label_to_index(row.get("bucket_start"))
+        index = label_to_index(row.get("slot_start"))
         if index is None:
             continue
         clicks = _to_int(row.get("click_total"))
         px = _to_float(row.get("move_px"), 0.0) or 0.0
         if clicks > 0 or px > 0.0:
-            day["mouse"]["buckets"][index] = {"click": clicks, "px": px}
+            day["mouse"]["slots"][index] = {"click": clicks, "px": px}
 
-    day["has_buckets"] = bool(day["keyboard"]["buckets"] or day["mouse"]["buckets"])
+    day["has_slots"] = bool(day["keyboard"]["slots"] or day["mouse"]["slots"])
 
     # 米/px 由日表反算，不依赖 platform_win；算不出时位移面退回 px
     total_px = day["mouse"]["move_px"]
@@ -177,11 +177,11 @@ def load_day(data_dir, date):
     if total_px and total_m and total_px > 0:
         day["m_per_px"] = total_m / total_px
 
-    # 日汇总缺失但分桶有值时，用分桶求和兜底（只是展示，不写回任何文件）
-    if day["keyboard"]["press_total"] is None and day["keyboard"]["buckets"]:
-        day["keyboard"]["press_total"] = sum(day["keyboard"]["buckets"].values())
-    if day["mouse"]["click_total"] is None and day["mouse"]["buckets"]:
-        day["mouse"]["click_total"] = sum(s["click"] for s in day["mouse"]["buckets"].values())
+    # 日汇总缺失但时段有值时，用时段求和兜底（只是展示，不写回任何文件）
+    if day["keyboard"]["press_total"] is None and day["keyboard"]["slots"]:
+        day["keyboard"]["press_total"] = sum(day["keyboard"]["slots"].values())
+    if day["mouse"]["click_total"] is None and day["mouse"]["slots"]:
+        day["mouse"]["click_total"] = sum(s["click"] for s in day["mouse"]["slots"].values())
     return day
 
 
@@ -190,47 +190,47 @@ def minutes_label(minutes):
     return "%02d:%02d" % divmod(int(minutes), 60)
 
 
-def _floor_hour(bucket):
-    """桶号 -> 它所在整点的桶号（向下取整）。例：26（06:30）-> 24（06:00）。"""
-    return (bucket // BUCKETS_PER_HOUR) * BUCKETS_PER_HOUR
+def _floor_hour(slot):
+    """时段编号 -> 它所在整点的时段编号（向下取整）。例：26（06:30）-> 24（06:00）。"""
+    return (slot // SLOTS_PER_HOUR) * SLOTS_PER_HOUR
 
 
-def _ceil_hour_end(bucket):
-    """桶号 -> 覆盖它所需的整点边界桶号（不含，向上取整）。
+def _ceil_hour_end(slot):
+    """时段编号 -> 覆盖它所需的整点边界时段编号（不含，向上取整）。
 
     例：74（18:30，覆盖到 18:45）-> 76（19:00）；71（17:45，覆盖到 18:00）-> 72。
     """
-    return ((bucket + BUCKETS_PER_HOUR) // BUCKETS_PER_HOUR) * BUCKETS_PER_HOUR
+    return ((slot + SLOTS_PER_HOUR) // SLOTS_PER_HOUR) * SLOTS_PER_HOUR
 
 
 def trim_range(day):
-    """横轴区间 [first, last]（桶号，两端都对齐到整点）。无事件返回 None。
+    """横轴区间 [first, last]（时段编号，两端都对齐到整点）。无事件返回 None。
 
     基准窗口 08:00–18:00，取 `min(基准起点, 首个事件所在整点)` 与
     `max(基准终点, 末个事件所需整点边界 - 1)`，因此：
-        - 事件全在 08:00–18:00 内 -> 恰 40 个桶，图不随事件多少变形
+        - 事件全在 08:00–18:00 内 -> 恰 40 个时段，图不随事件多少变形
         - 事件超出任一侧 -> 该侧扩到整点处，另一侧仍是基准边界
         - 事件完全落在基准之外（如凌晨）-> 窗口跨过基准，事件仍在图内
     不变量：`first % 4 == 0` 且 `(last + 1) % 4 == 0`，即轴两端都是整点。
     """
-    indexes = set(day["keyboard"]["buckets"])
-    indexes.update(i for i, slot in day["mouse"]["buckets"].items()
+    indexes = set(day["keyboard"]["slots"])
+    indexes.update(i for i, slot in day["mouse"]["slots"].items()
                    if slot["click"] > 0 or slot["px"] > 0.0)
     if not indexes:
         return None
-    first = min(WORK_START_BUCKET, _floor_hour(min(indexes)))
-    last = max(WORK_END_BUCKET, _ceil_hour_end(max(indexes)) - 1)
+    first = min(WORK_START_SLOT, _floor_hour(min(indexes)))
+    last = max(WORK_END_SLOT, _ceil_hour_end(max(indexes)) - 1)
     return first, last
 
 
 def window_labels(span):
     """区间 -> ("08:00", "18:00")：两端真实时刻（整点）。"""
-    return minutes_label(span[0] * BUCKET_MINUTES), \
-        minutes_label((span[1] + 1) * BUCKET_MINUTES)
+    return minutes_label(span[0] * SLOT_MINUTES), \
+        minutes_label((span[1] + 1) * SLOT_MINUTES)
 
 
 def move_meters(day, px):
-    """分桶位移 -> 米；比例未知时返回 None（调用方退回 px）。"""
+    """时段位移 -> 米；比例未知时返回 None（调用方退回 px）。"""
     scale = day["m_per_px"]
     return None if scale is None else px * scale
 
@@ -300,15 +300,15 @@ def _title_total(value, unit):
 
 
 def _panels(day):
-    """三个面的数据。返回 [(标题, 单位, 颜色键, {桶号: 值}), ...]。
+    """三个面的数据。返回 [(标题, 单位, 颜色键, {时段编号: 值}), ...]。
 
     标题直接带日总量与单位（「键盘按键 · 12,830 次」）：总量与分布同一行读，
     不用在卡片和柱子之间来回对照。
     """
-    keyboard = {i: v for i, v in day["keyboard"]["buckets"].items() if v > 0}
-    clicks = {i: s["click"] for i, s in day["mouse"]["buckets"].items() if s["click"] > 0}
+    keyboard = {i: v for i, v in day["keyboard"]["slots"].items() if v > 0}
+    clicks = {i: s["click"] for i, s in day["mouse"]["slots"].items() if s["click"] > 0}
     meters = {}
-    for i, slot in day["mouse"]["buckets"].items():
+    for i, slot in day["mouse"]["slots"].items():
         if slot["px"] <= 0.0:
             continue
         value = move_meters(day, slot["px"])
@@ -324,11 +324,11 @@ def _panels(day):
     ]
 
 def build_chart_svg(day):
-    """三分面共享横轴柱状图。无分桶数据时返回提示块。"""
+    """三分面共享横轴柱状图。无时段数据时返回提示块。"""
     span = trim_range(day)
     if span is None:
-        return ('<div class="notice">该日没有分桶数据。可能是当天还没产生 15 分钟桶，'
-                '或当时在托盘里关掉了「分时段统计」。</div>')
+        return ('<div class="notice">该日没有时段数据。可能是当天还没产生 15 分钟时段，'
+                '或当时在托盘里关掉了「时段统计」。</div>')
 
     first, last = span
     count = last - first + 1
@@ -337,10 +337,10 @@ def build_chart_svg(day):
 
     out = ['<svg class="kb" viewBox="0 0 %d %d" width="100%%" role="img" '
            'xmlns="http://www.w3.org/2000/svg">' % (W, height)]
-    out.append('<title>%s 分桶图表</title>' % _esc(day["date"]))
+    out.append('<title>%s 时段图表</title>' % _esc(day["date"]))
 
     band = PLOT_W / float(count)
-    bar_w = min(max(1.0, band * 0.78), 56.0)   # 上限防「只有 1 个桶」时画成一根巨柱
+    bar_w = min(max(1.0, band * 0.78), 56.0)   # 上限防「只有 1 个时段」时画成一根巨柱
     inset = (band - bar_w) / 2.0
 
     for order, (title, unit, color, data) in enumerate(panels):
@@ -353,16 +353,16 @@ def build_chart_svg(day):
                    % (LEFT, top - 22, _esc(title)))
         out.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="var(--axis)" '
                    'stroke-width="1"/>' % (LEFT, base, W - RIGHT, base))
-        # 刻度线按最小粒度画：每个 15 分钟桶边界一条，从基线向上探进绘图区。
+        # 刻度线按最小粒度画：每个 15 分钟时段边界一条，从基线向上探进绘图区。
         # 三个面板各画各的——它们共享同一条时间轴，只有最下面一面有刻度时，
         # 上面两面的柱子读不出落点。
         # 向上而非向下：刻度与柱身同侧，看着像尺子；也不贯成网格线，柱高本身
-        # 已说明量级。落点是桶边界，正好在两根柱子的间隙正中（柱子两侧各留
+        # 已说明量级。落点是时段边界，正好在两根柱子的间隙正中（柱子两侧各留
         # 0.11 band），竖线不会压在柱身上。整点 7px、其余 4px，用长短分主次，
         # 不靠加粗——1px 的线再加粗就糊了。
         for index in range(count + 1):
             cx = LEFT + index * band
-            length = 7 if index % BUCKETS_PER_HOUR == 0 else 4
+            length = 7 if index % SLOTS_PER_HOUR == 0 else 4
             out.append('<line x1="%.1f" y1="%d" x2="%.1f" y2="%d" '
                        'stroke="var(--axis)" stroke-width="1"/>'
                        % (cx, base, cx, base - length))
@@ -388,7 +388,7 @@ def build_chart_svg(day):
             bar_h = PANEL_H * (value / peak)
             x = LEFT + (index - first) * band + inset
             y = base - bar_h
-            end_minutes = min((index + 1) * BUCKET_MINUTES, 24 * 60)
+            end_minutes = min((index + 1) * SLOT_MINUTES, 24 * 60)
             tip = "%s–%02d:%02d · %s %s" % (
                 index_to_label(index), end_minutes // 60, end_minutes % 60,
                 _fmt_value(value, unit), unit)
@@ -397,11 +397,11 @@ def build_chart_svg(day):
                        % (x, y, bar_w, bar_h, color, _esc(tip)))
 
     axis_y = TOP + len(panels) * PANEL_H + (len(panels) - 1) * PANEL_GAP
-    # 刻度画在整点的桶边界上（不是桶中心），两端正好是轴的左右边缘
-    hours = count // BUCKETS_PER_HOUR
-    base_hour = first * BUCKET_MINUTES // 60
+    # 刻度画在整点的时段边界上（不是时段中心），两端正好是轴的左右边缘
+    hours = count // SLOTS_PER_HOUR
+    base_hour = first * SLOT_MINUTES // 60
     for offset in _tick_hours(hours):
-        cx = LEFT + offset * BUCKETS_PER_HOUR * band
+        cx = LEFT + offset * SLOTS_PER_HOUR * band
         out.append('<text x="%.1f" y="%d" class="ax" fill="var(--muted)" '
                    'text-anchor="middle">%s</text>'
                    % (cx, axis_y + 18, minutes_label((base_hour + offset) * 60)))
@@ -705,7 +705,7 @@ def render_html(day):
         "<div class=\"inner\">"
         "<h1>%s</h1>"
         "%s"
-        "<div class=\"fig\">分时段统计</div>"
+        "<div class=\"fig\">时段统计</div>"
         "%s"
         "<div class=\"fig\">键盘键位热力图</div>"
         "<div class=\"snap\">本图是打开瞬间的快照，刷新页面不会更新。"

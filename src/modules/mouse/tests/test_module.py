@@ -9,7 +9,7 @@
 
 只守会悄悄坏掉的东西：热路径调用次数与零落盘、注入隔离、跳变过滤、
 异常帧丢 last_pos、失败隔离、落盘分级、空日不写、列契约、分项关闭写空、
-跨天重置、重启继承、分桶列序 / 之和一致 / 重启不丢、高精度降级。
+跨天重置、重启继承、时段列序 / 之和一致 / 重启不丢、高精度降级。
 快照字段集合、直线累加、连击、start/stop 周期这类一眼可见或已被覆盖的不测。
 """
 
@@ -142,11 +142,11 @@ class ModuleTestBase(unittest.TestCase):
     def daily_rows(self):
         return self.storage.read_csv(store.daily_path(self.storage))
 
-    def bucket_rows(self):
-        return self.storage.read_csv(store.bucket_path(self.storage))
+    def slot_rows(self):
+        return self.storage.read_csv(store.slot_path(self.storage))
 
-    def bucket_file(self):
-        return store.bucket_path(self.storage)
+    def slot_file(self):
+        return store.slot_path(self.storage)
 
     def state_json(self):
         return self.storage.read_json(store.state_path(self.storage))
@@ -203,7 +203,7 @@ class MoveAssemblyTests(ModuleTestBase):
     def test_3000px跳变不计距离(self):
         """关键回归：锁屏/UAC 恢复时的一次大跳变不得变成假位移。
 
-        删掉段切分后，跳变过滤是唯一防线：>max_jump_px 既不计距离也不计入桶。
+        删掉段切分后，跳变过滤是唯一防线：>max_jump_px 既不计距离也不计入时段。
         """
         m = self.build(cursor=FakeCursor([(0, 0), (3000, 0), (3004, 0)]))
         self.frame()
@@ -393,52 +393,52 @@ class PersistenceTests(ModuleTestBase):
 class UpgradeTests(ModuleTestBase):
     """运行时切换项。不走帧循环：Poller 会抢跑，坐标序列不可预测。"""
 
-    def test_中途开关分桶(self):
-        """托盘「分时段统计」：开启即生效，关闭前把已有桶落盘再清内存。"""
-        m = self.build(cfg={"bucket_enabled": False})
-        self.assertFalse(m._bucket_on)
-        self.assertEqual(self.bucket_rows(), [])
+    def test_中途开关时段(self):
+        """托盘「时段统计」：开启即生效，关闭前把已有时段落盘再清内存。"""
+        m = self.build(cfg={"slot_enabled": False})
+        self.assertFalse(m._slot_on)
+        self.assertEqual(self.slot_rows(), [])
 
-        m.apply_bucket(True)
-        self.assertTrue(m._bucket_on)
-        m._bump_move(36, 400.0)                  # 模拟一帧位移进桶
-        self.assertEqual(m._buckets_active(), 1)
+        m.apply_slot(True)
+        self.assertTrue(m._slot_on)
+        m._bump_move(36, 400.0)                  # 模拟一帧位移进时段
+        self.assertEqual(m._slots_active(), 1)
 
-        m.apply_bucket(False)                    # 关闭：先落盘，再停累加
-        self.assertFalse(m._bucket_on)
-        self.assertIsNone(m._buckets_active())
-        self.assertEqual(len(m._buckets), 1, "关闭不得清内存：整日块覆盖会抹掉当天旧桶")
+        m.apply_slot(False)                    # 关闭：先落盘，再停累加
+        self.assertFalse(m._slot_on)
+        self.assertIsNone(m._slots_active())
+        self.assertEqual(len(m._slots), 1, "关闭不得清内存：整日块覆盖会抹掉当天旧时段")
 
-        rows = self.bucket_rows()
-        self.assertEqual(len(rows), 1, "关闭前的桶必须落盘")
-        self.assertEqual(rows[0]["bucket_start"], "09:00")
+        rows = self.slot_rows()
+        self.assertEqual(len(rows), 1, "关闭前的时段必须落盘")
+        self.assertEqual(rows[0]["slot_start"], "09:00")
         self.assertEqual(float(rows[0]["move_px"]), 400.0)
 
-        m.apply_bucket(True)                     # 再开启：当天旧桶仍在，可继续累加
+        m.apply_slot(True)                     # 再开启：当天旧时段仍在，可继续累加
         m._bump_move(36, 100.0)
-        self.assertEqual(m._buckets[36]["move_px"], 500.0)
+        self.assertEqual(m._slots[36]["move_px"], 500.0)
 
 
-class BucketTests(ModuleTestBase):
-    """15 分钟分桶，只写非零桶，跨天先 flush 旧日再清空。"""
+class SlotTests(ModuleTestBase):
+    """15 分钟时段，只写非零时段，跨天先 flush 旧日再清空。"""
 
-    def test_分桶_只写非零桶且列序正确(self):
-        m = self.build(cfg={"bucket_enabled": True},
+    def test_时段_只写非零时段且列序正确(self):
+        m = self.build(cfg={"slot_enabled": True},
                        cursor=FakeCursor([(i * 4, 0) for i in range(11)]),
                        keys=FakeKeys([0x01]))
         self.frames(11)
         m.stop()
-        rows = self.bucket_rows()
-        self.assertEqual(list(rows[0].keys()), store.BUCKET_FIELDS)
-        self.assertEqual(len(rows), 1)                 # 09:00 一个桶，其余 95 格不写
-        self.assertEqual(rows[0]["bucket_start"], "09:00")
+        rows = self.slot_rows()
+        self.assertEqual(list(rows[0].keys()), store.SLOT_FIELDS)
+        self.assertEqual(len(rows), 1)                 # 09:00 一个时段，其余 95 格不写
+        self.assertEqual(rows[0]["slot_start"], "09:00")
         self.assertEqual(rows[0]["date"], "2026-12-10")
         self.assertEqual(int(rows[0]["click_total"]), 1)
         self.assertEqual(float(rows[0]["move_px"]), 40.0)
-        self.assertEqual(m.snapshot()["today"]["move"]["buckets_active"], 1)
+        self.assertEqual(m.snapshot()["today"]["move"]["slots_active"], 1)
 
-    def test_分桶_之和与日累计一致(self):
-        m = self.build(cfg={"bucket_enabled": True},
+    def test_时段_之和与日累计一致(self):
+        m = self.build(cfg={"slot_enabled": True},
                        cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
                        keys=FakeKeys())
         for _ in range(5):
@@ -448,43 +448,43 @@ class BucketTests(ModuleTestBase):
             self.frame()
         m.stop()
         daily = self.daily_rows()[0]
-        rows = self.bucket_rows()
+        rows = self.slot_rows()
         self.assertEqual(sum(int(r["click_total"]) for r in rows),
                          int(daily["click_total"]))
         self.assertAlmostEqual(sum(float(r["move_px"]) for r in rows),
                                float(daily["move_px"]), places=6)
 
-    def test_分桶_重启不丢当天已落盘的桶(self):
-        """回归：`upsert_buckets` 是整日块覆盖，重启后若不读回就会抹掉当天此前的桶。"""
-        m = self.build(cfg={"bucket_enabled": True},
+    def test_时段_重启不丢当天已落盘的时段(self):
+        """回归：`upsert_slots` 是整日块覆盖，重启后若不读回就会抹掉当天此前的时段。"""
+        m = self.build(cfg={"slot_enabled": True},
                        cursor=FakeCursor([(i * 4, 0) for i in range(41)]),
                        keys=FakeKeys([0x01]))
-        self.frames(10)                                # 09:00 桶
+        self.frames(10)                                # 09:00 时段
         self.clock.advance(15 * 60)
-        self.frame()                                   # 09:15 桶
+        self.frame()                                   # 09:15 时段
         m.stop()
-        self.assertEqual(len(self.bucket_rows()), 2)
+        self.assertEqual(len(self.slot_rows()), 2)
 
         second = mouse_module.MouseModule(
-            cfg={"bucket_enabled": True}, bus=None, clock=self.clock,
+            cfg={"slot_enabled": True}, bus=None, clock=self.clock,
             storage=self.storage, platform_ctx=None, data_dir=self.dir,
             cursor_fn=FakeCursor([(2000, 0), (2004, 0)]), key_state_fn=FakeKeys(),
             screen=SCREEN,
         )
         second._restore()
-        self.assertEqual(second.snapshot()["today"]["move"]["buckets_active"], 2,
-                         "重启后已落盘的桶必须读回内存")
+        self.assertEqual(second.snapshot()["today"]["move"]["slots_active"], 2,
+                         "重启后已落盘的时段必须读回内存")
         self.clock.advance(15 * 60)
         second.scan_once()                             # 首帧只记位置
-        second.scan_once()                             # 09:30 桶
+        second.scan_once()                             # 09:30 时段
         second.stop()
 
-        starts = [r["bucket_start"] for r in self.bucket_rows()]
-        self.assertEqual(starts, ["09:00", "09:15", "09:30"], "重启前的桶不得被抹掉")
+        starts = [r["slot_start"] for r in self.slot_rows()]
+        self.assertEqual(starts, ["09:00", "09:15", "09:30"], "重启前的时段不得被抹掉")
         daily = self.daily_rows()[0]
-        rows = self.bucket_rows()
+        rows = self.slot_rows()
         self.assertEqual(sum(int(r["click_total"]) for r in rows),
-                         int(daily["click_total"]), "桶之和仍等于继承后的 click_total")
+                         int(daily["click_total"]), "时段之和仍等于继承后的 click_total")
         self.assertAlmostEqual(sum(float(r["move_px"]) for r in rows),
                                float(daily["move_px"]), places=6)
 
