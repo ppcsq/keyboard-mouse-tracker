@@ -336,21 +336,21 @@ class MouseModule:
                 self._bump_click(slot, len(hit))
         self._dirty = True
 
-    def _bump_move(self, slot, dist):
+    def _bump_move(self, slot_index, dist):
         """本帧位移累加到当前时段（调用方已持锁）。"""
-        slot = self._slots.get(slot)
+        slot = self._slots.get(slot_index)
         if slot is None:
             slot = metrics.new_slot()
-            self._slots[slot] = slot
+            self._slots[slot_index] = slot
         slot["move_px"] += dist
         self._slots_dirty = True
 
-    def _bump_click(self, slot, count):
+    def _bump_click(self, slot_index, count):
         """本帧点击累加到当前时段（调用方已持锁）。一次按下就是一格，不做单击/双击区分。"""
-        slot = self._slots.get(slot)
+        slot = self._slots.get(slot_index)
         if slot is None:
             slot = metrics.new_slot()
-            self._slots[slot] = slot
+            self._slots[slot_index] = slot
         slot["click_total"] += count
         self._slots_dirty = True
 
