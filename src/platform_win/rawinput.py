@@ -177,7 +177,7 @@ class RawInputSource:
         self._hwnd = None
         self._wndproc = None              # 必须持有引用，否则回调被 GC
         self._thread = None
-        self._class_name = "InputTrackerRawInput_%d" % os.getpid()
+        self._class_name = "KeyboardMouseTrackerRawInput_%d" % os.getpid()
 
     # -- 对外 ------------------------------------------------------------
     def take(self):

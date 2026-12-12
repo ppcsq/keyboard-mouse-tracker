@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""input-tracker 唯一入口：装配、模块生命周期、托盘、诊断。
+"""keyboard-mouse-tracker 唯一入口：装配、模块生命周期、托盘、诊断。
 
 没有命令行，所有功能都在托盘菜单里。测试用 `python -m unittest` 跑。
 """
@@ -31,7 +31,7 @@ MODULE_REGISTRY = (
 )
 
 TICK_INTERVAL_S = 2.0          # 一次 tick 做：跨天检查 + 托盘刷新
-MUTEX_NAME = "Local\\input-tracker-singleton"
+MUTEX_NAME = "Local\\keyboard-mouse-tracker-singleton"
 
 
 # --------------------------------------------------------------------------
@@ -353,7 +353,7 @@ class App:
             if click:
                 bits.append("点 %s" % _num(click.get("total")))
         if not bits:
-            return "input-tracker"
+            return "keyboard-mouse-tracker"
         text = " · ".join(bits)
         return text[:120]
 
@@ -434,7 +434,7 @@ class App:
     # -- 诊断 ------------------------------------------------------------
     def diagnostics(self):
         """确认屏幕换算、模块状态、Raw Input、今日数值、分桶自检。"""
-        lines = ["input-tracker 诊断",
+        lines = ["keyboard-mouse-tracker 诊断",
                  "时间      : %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                  ""]
         try:
@@ -525,7 +525,7 @@ def _autostart_path():
     if not appdata:
         return None
     return os.path.join(appdata, "Microsoft", "Windows", "Start Menu",
-                        "Programs", "Startup", "input-tracker.cmd")
+                        "Programs", "Startup", "keyboard-mouse-tracker.cmd")
 
 
 def _autostart_command():
@@ -640,9 +640,9 @@ def _fmt_number(value):
 
 
 def _notify_already_running():
-    text = "input-tracker 已经在运行，请查看托盘区图标。"
+    text = "keyboard-mouse-tracker 已经在运行，请查看托盘区图标。"
     try:
-        ctypes.windll.user32.MessageBoxW(None, text, "input-tracker", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, text, "keyboard-mouse-tracker", 0x40)
     except Exception:
         pass
 

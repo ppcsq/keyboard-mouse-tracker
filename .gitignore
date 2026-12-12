@@ -17,6 +17,9 @@
 # 本地工具记录与缓存
 .workbuddy/
 
+# 本地规格文档，不入库
+/docs/
+
 # Python
 __pycache__/
 *.py[cod]

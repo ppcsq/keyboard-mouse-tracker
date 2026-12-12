@@ -85,7 +85,7 @@ class TrayApp:
     def run(self):
         model = self._safe_model()
         self._icon = pystray.Icon(
-            "input-tracker",
+            "keyboard-mouse-tracker",
             _make_icon(model.get("paused", False)),
             model.get("tooltip", self._title),
             menu=self._build_menu(model),

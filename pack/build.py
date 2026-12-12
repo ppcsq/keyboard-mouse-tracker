@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把 input-tracker 打包成 Windows 免安装目录。
+"""把 keyboard-mouse-tracker 打包成 Windows 免安装目录。
 
 不用 PyInstaller：它的自解压引导代码被大量恶意样本复用，杀软按特征命中。
 这里把官方嵌入式 Python 摊在目录里，由 pythonw.exe 直接执行 .py。
@@ -9,10 +9,10 @@
     python pack/build.py [--zip] [--slim] [--offline] [--source]
 
 产物：
-    dist/InputTracker/
+    dist/keyboard-mouse-tracker/
         python/             嵌入式解释器 + Lib/site-packages
         app/src/            源码编译成的 .pyc（--source 则保留明文 .py）
-        InputTracker.cmd    唯一入口
+        keyboard-mouse-tracker.cmd    唯一入口
         README.txt
 """
 
@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent          # pack/
 ROOT = HERE.parent                              # 仓库根
 CACHE = HERE / "cache"
 REQ = HERE / "requirements.txt"
-DEFAULT_OUT = ROOT / "dist" / "InputTracker"
+DEFAULT_OUT = ROOT / "dist" / "keyboard-mouse-tracker"
 
 # 嵌入式包只发布到 python.org，没有国内镜像
 EMBED_URL = "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip"
@@ -261,7 +261,7 @@ def build_pyc(py_dir, src_dst):
 
 
 LAUNCHER = """@echo off
-rem input-tracker: launch the tray and return. No console stays open.
+rem keyboard-mouse-tracker: launch the tray and return. No console stays open.
 setlocal
 pushd "%~dp0"
 start "" "python\\pythonw.exe" "app\\src\\__ENTRY__"
@@ -269,11 +269,11 @@ popd
 endlocal
 """
 
-README = """input-tracker - 键鼠行为统计（Windows 免安装）
+README = """keyboard-mouse-tracker - 键鼠行为统计（Windows 免安装）
 ================================================
 
 启动
-    双击 InputTracker.cmd。托盘区出现图标即开始统计。
+    双击 keyboard-mouse-tracker.cmd。托盘区出现图标即开始统计。
     程序只累计次数，不记录任何按键内容、窗口标题、屏幕画面。
     没有命令行参数，所有操作都在托盘右键菜单里。
 
@@ -315,7 +315,7 @@ def write_text(path, text, encoding="utf-8", newline="\r\n"):
 
 def write_launchers(out, entry="main.pyc"):
     # .cmd 用 ASCII + CRLF：中文注释在 GBK 控制台下会变乱码甚至截断命令
-    write_text(out / "InputTracker.cmd", LAUNCHER.replace("__ENTRY__", entry), "ascii")
+    write_text(out / "keyboard-mouse-tracker.cmd", LAUNCHER.replace("__ENTRY__", entry), "ascii")
     # 记事本要 BOM 才认 UTF-8（老版本会按 GBK 读成乱码）
     write_text(out / "README.txt", README, "utf-8-sig")
 
@@ -469,7 +469,7 @@ def make_zip(out):
 
 # --------------------------------------------------------------------------
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="打包 input-tracker 为免安装目录")
+    parser = argparse.ArgumentParser(description="打包 keyboard-mouse-tracker 为免安装目录")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="输出目录")
     parser.add_argument("--offline", action="store_true", help="只用缓存里的解释器包")
     parser.add_argument("--slim", action="store_true", help="裁剪标准库（有风险）")

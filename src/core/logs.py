@@ -12,7 +12,7 @@ LEVELS = {"debug": logging.DEBUG, "info": logging.INFO,
           "error": logging.ERROR}
 
 
-def setup(level="warn", log_dir=None, name="input-tracker"):
+def setup(level="warn", log_dir=None, name="keyboard-mouse-tracker"):
     logger = logging.getLogger(name)
     logger.setLevel(LEVELS.get(str(level).lower(), logging.WARNING))
     logger.propagate = False
